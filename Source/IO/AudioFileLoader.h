@@ -13,8 +13,8 @@
     Damaged files are handled the way DJ software handles them: a file that
     ends early is loaded up to where it ends, and a short unreadable stretch
     is replaced with silence (reported in skippedSeconds) instead of failing
-    the whole track. On Windows, MP3s are decoded by Windows' own decoder
-    first, with JUCE's decoder as the fallback.
+    the whole track. On Windows, an MP3 that JUCE's decoder can't read
+    cleanly is retried with Windows' own decoder.
 */
 namespace AudioFileLoader
 {

@@ -1,4 +1,5 @@
 #include "AudioFileLoader.h"
+#include <optional>
 
 namespace
 {
@@ -34,8 +35,11 @@ juce::AudioFormatManager& AudioFileLoader::formatManager()
 
 namespace
 {
-    /** Formats able to open this file, best first. On Windows the system's
-        MP3 decoder ("Windows Media") is tried before JUCE's own. */
+    /** Formats able to open this file, best first. JUCE's own decoders come
+        first: they're sample-accurate and give the same length every time,
+        which stems must have to line up with the original in the DAW.
+        Windows' decoder ("Windows Media") is only a fallback for MP3s JUCE
+        can't read cleanly (its reported length shifts, e.g. after tagging). */
     std::vector<juce::AudioFormat*> candidateFormats (const juce::File& file)
     {
         auto& manager = AudioFileLoader::formatManager();
@@ -46,7 +50,7 @@ namespace
                 formats.push_back (format);
 
         std::stable_partition (formats.begin(), formats.end(),
-                               [] (juce::AudioFormat* f) { return f->getFormatName() == "Windows Media"; });
+                               [] (juce::AudioFormat* f) { return f->getFormatName() != "Windows Media"; });
         return formats;
     }
 
@@ -192,7 +196,10 @@ juce::Result AudioFileLoader::load (const juce::File& file, LoadedAudio& result,
 
     auto error = juce::Result::fail ("\"" + file.getFileName() + "\" couldn't be read. It may be damaged or use an unsupported encoding.");
 
-    // Try each decoder that claims the file; the first full decode wins.
+    // Try each decoder that claims the file. A clean decode wins at once;
+    // otherwise keep the attempt that lost the least audio.
+    std::optional<LoadedAudio> best;
+
     for (auto* format : candidateFormats (file))
     {
         auto stream = file.createInputStream();
@@ -206,16 +213,29 @@ juce::Result AudioFileLoader::load (const juce::File& file, LoadedAudio& result,
         LoadedAudio attempt;
         const auto decoded = decode (*reader, file, attempt, shouldAbort);
 
-        if (decoded.wasOk())
+        if (shouldAbort && shouldAbort())
+            return juce::Result::fail ("Cancelled");
+
+        if (decoded.failed())
         {
-            result = std::move (attempt);
-            return decoded;
+            error = decoded;   // remember the most specific failure, try the next decoder
+            continue;
         }
 
-        if (shouldAbort && shouldAbort())
-            return decoded;
+        if (attempt.skippedSeconds <= 0.0)
+        {
+            result = std::move (attempt);
+            return juce::Result::ok();
+        }
 
-        error = decoded;   // remember the most specific failure, try the next decoder
+        if (! best.has_value() || attempt.skippedSeconds < best->skippedSeconds)
+            best = std::move (attempt);
+    }
+
+    if (best.has_value())
+    {
+        result = std::move (*best);
+        return juce::Result::ok();
     }
 
     return error;
