@@ -2,19 +2,27 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
+#include "UI/AnalysisCards.h"
 #include "UI/LevelMeter.h"
+#include "UI/QStemLookAndFeel.h"
+#include "UI/WaveformView.h"
 
 /**
     QStemEditor
     -----------
-    Milestone 0 screen. Its job is to prove the whole pipeline works end to
-    end: the installer put the plugin in the right place, Studio Pro found and
-    loaded it, and audio is flowing through it (the meters move).
+    Milestone 1 workspace (RX-inspired):
 
-    It also shows the host, format, sample rate, buffer size and build ID,
-    which is exactly the information needed for any bug report.
+      header   Q Stem wordmark · Open track · Compare folder
+      track    file name and format, waveform with playhead, play button, meters
+      cards    BPM · Key · File tags
+      footer   status (loading, errors, folder comparison progress) · version
+
+    The editor holds no track data of its own. It mirrors the processor's
+    TrackSession, so closing and reopening the window loses nothing.
 */
 class QStemEditor final : public juce::AudioProcessorEditor,
+                          public juce::FileDragAndDropTarget,
+                          private juce::ChangeListener,
                           private juce::Timer
 {
 public:
@@ -22,32 +30,59 @@ public:
     ~QStemEditor() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    // Drag and drop of audio files from Explorer
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override;
+    void fileDragExit (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray& files, int, int) override;
 
 private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
 
-    /** One "label: value" line in the system-info panel. */
-    struct InfoRow
-    {
-        juce::String label;
-        juce::String value;
-    };
+    void refreshFromSession();
+    void chooseTrack();
+    void chooseFolderToCompare();
+    void confirmAndWriteTags();
+    void togglePlayback();
+    void showTransientStatus (const juce::String& message);
 
-    juce::Array<InfoRow> buildInfoRows() const;
-    juce::String describeHost() const;
+    juce::String describeTrackFormat() const;
+    juce::String statusText() const;
+    bool isStandalone() const;
 
     QStemProcessor& processor;
+    TrackSession& session;
+    QStemLookAndFeel lookAndFeel;
+    juce::TooltipWindow tooltips { this, 600 };
 
+    juce::TextButton openButton    { "Open track..." };
+    juce::TextButton compareButton { "Compare folder..." };
+    juce::TextButton playButton    { "Play" };
+    juce::TextButton cancelBatchButton { "Cancel" };
+    juce::TextButton openReportButton  { "Open report" };
+
+    WaveformView waveform;
     LevelMeter leftMeter  { "L" };
     LevelMeter rightMeter { "R" };
 
-    // Layout areas, computed in resized() and drawn in paint().
-    juce::Rectangle<int> headerArea, infoArea, meterPanelArea, footerArea;
+    BpmCard bpmCard;
+    KeyCard keyCard;
+    TagsCard tagsCard;
 
-    bool   audioSeen       = false;  // becomes true the first time signal arrives
-    double shownSampleRate = -1.0;   // last values drawn, to avoid needless repaints
-    int    shownBlockSize  = -1;
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    // Layout areas, computed in resized() and drawn in paint().
+    juce::Rectangle<int> headerArea, trackArea, trackInfoArea, transportArea, footerArea, timeArea;
+
+    bool dragHighlight = false;
+    juce::String transientStatus;
+    juce::uint32 transientStatusUntil = 0;
+    juce::String lastTimeText;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (QStemEditor)
 };

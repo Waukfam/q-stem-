@@ -34,4 +34,31 @@ namespace QStemTheme
     inline const juce::Colour stemOther   { 0xffa78bfa };
 
     constexpr float cornerRadius = 6.0f;
+
+    /** A colour per position on the Camelot wheel, so harmonically
+        compatible keys (neighbours on the wheel) have neighbouring colours. */
+    inline juce::Colour camelotColour (int number, bool minor)
+    {
+        const auto hue = (float) ((number - 1) % 12) / 12.0f;
+        return juce::Colour::fromHSV (hue, minor ? 0.55f : 0.45f, minor ? 0.85f : 0.95f, 1.0f);
+    }
+
+    /** Word-wrapped text (drawFittedText squashes rather than wraps). */
+    inline void drawWrappedText (juce::Graphics& g, const juce::String& text, juce::Rectangle<int> area,
+                                 juce::FontOptions fontOptions, juce::Colour colour)
+    {
+        juce::AttributedString attributed;
+        attributed.setWordWrap (juce::AttributedString::byWord);
+        attributed.append (text, juce::Font (fontOptions), colour);
+
+        juce::TextLayout layout;
+        layout.createLayout (attributed, (float) area.getWidth());
+        layout.draw (g, area.toFloat());
+    }
+
+    /** Fonts, in one place so sizes stay consistent. */
+    inline juce::FontOptions font (float height, bool bold = false)
+    {
+        return juce::FontOptions (height, bold ? juce::Font::bold : juce::Font::plain);
+    }
 }

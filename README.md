@@ -3,10 +3,9 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 0 — build pipeline test.**
-> This build doesn't separate stems yet. It proves the whole chain works: the code builds on
-> GitHub, the installer puts Q Stem in the right place, and Studio Pro loads it and passes audio
-> through it.
+> **Current stage: Milestone 1, analyzer (v0.1.0).**
+> Load a track, see its waveform, get its **BPM** and **key** (standard and Camelot), preview it, and
+> write BPM/key into the file's tags. Stem separation arrives in Milestone 2.
 
 ---
 
@@ -24,38 +23,54 @@ Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **stand
 To update later, run the newer installer. It replaces the old version in place.
 To remove it, use **Windows Settings → Apps → Q Stem → Uninstall**.
 
-## Test checklist for Milestone 0
+## Using Q Stem
 
-**In Fender Studio Pro / Studio One**
+**Load a track.** Drag a WAV, AIFF, FLAC or MP3 file onto the window, or click **Open track...**.
+Analysis takes a few seconds and runs in the background, so your DAW keeps playing smoothly.
 
-1. Open Studio Pro. If it was open during the install, close and reopen it.
-2. Open **Studio Pro → Options → Locations → VST Plug-ins** (on Studio One: *Studio One → Options → Locations*)
-   and make sure `C:\Program Files\Common Files\VST3` is listed. Click **Reset Blocklist** if Q Stem was blocked before.
-3. Open the **Plug-in Manager** and click **Scan** (or restart Studio Pro, which also scans).
-4. In the Browser, under **Effects**, find **Waukfam → Q Stem**. Drag it onto an audio track that has a song on it.
-5. Press play. You should see:
-   - the status dot turn **green** with *"Audio is flowing through Q Stem"*
-   - the **L / R meters** moving
-   - the audio sounding **exactly the same** as before (Q Stem passes audio through untouched)
-6. Note the **Host**, **Sample rate**, **Buffer size** and **Version** lines. Include them with any bug report.
+**BPM.** Shown as a whole number when the track sits on one (almost all electronic music does).
+If it reads half or double what you feel (common with drum & bass, trap and half-time grooves),
+click **½×** or **2×**. Whatever you choose is what gets written to the file.
 
-**Standalone app**
+**Key.** Shown in standard notation (e.g. *A minor*) with its **Camelot** code (e.g. **8A**) on a
+coloured badge. Neighbouring numbers on the Camelot wheel mix well together and get neighbouring
+colours. The card also shows the relative key, and the tuning if the track isn't tuned to A440.
 
-1. Open **Q Stem** from the Start menu.
-2. The window should open with a green *"Standalone app is running"* status.
-3. **Options → Audio/MIDI Settings** lets you pick your audio interface. The input is muted by default
-   to prevent feedback, so silent meters are normal here.
+**Preview.** **Play** plays the loaded track. In the standalone app it plays through your audio
+interface (Space bar plays/pauses). In Studio Pro it plays through the track Q Stem is on, replacing
+that track's audio while it plays. Click or drag on the waveform to jump.
 
-If any step fails, send a screenshot plus the step number.
+**File tags.** Shows the BPM and key already stored in the file (from Mixed In Key, rekordbox,
+Serato...) and whether they agree with Q Stem. **Write to file** saves Q Stem's BPM and key into the
+file. You choose standard (`Am`) or Camelot (`8A`) notation. Only those two tags change; audio,
+artwork, cue points and everything else are left alone. rekordbox and Serato read these tags.
 
----
+**Compare folder... (accuracy check).** Pick a folder of tracks that already have BPM/key tags
+(e.g. analysed by Mixed In Key). Q Stem analyses every track (subfolders included) **without
+changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
+The bottom bar shows a summary. This is how we tune accuracy on real music.
+
+## Test checklist for Milestone 1
+
+1. **Install** v0.1.0 over the old version (same steps as above).
+2. **Standalone:** open Q Stem from the Start menu and drop in a track you know well. Check the BPM
+   and key. Press **Play**, then click around the waveform.
+3. **Formats:** try one each of WAV, AIFF, FLAC and MP3.
+4. **Tags:** on a *copy* of a track, click **Write to file**, then load it into rekordbox or Serato
+   and confirm the BPM and key show up.
+5. **In Studio Pro:** add Q Stem to a track, open a file in it, and check that the track reloads
+   when you close and reopen the project.
+6. **Accuracy:** run **Compare folder...** on a folder of 50–200 tracks that Mixed In Key has
+   already analysed, and send the CSV from your Desktop (or just the summary line).
+
+If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 
 ## Roadmap
 
 | Milestone | What you get |
 |---|---|
-| **M0 · Build pipeline** ← *you are here* | Installer; plugin loads in Studio Pro; audio passes through |
-| M1 · Analyzer | Load WAV/AIFF/FLAC/MP3; waveform; BPM + key (standard and Camelot); write tags |
+| M0 · Build pipeline ✓ | Installer; plugin loads in Studio Pro; audio passes through |
+| **M1 · Analyzer** ← *you are here* | Load WAV/AIFF/FLAC/MP3; waveform; BPM + key (standard and Camelot); write tags; folder accuracy check |
 | M2 · Separation engine | 4 stems (vocals, drums, bass, other) on the GPU; speed test on the RX 5600 XT |
 | M3 · RX-style workspace | Stem lanes, solo/mute, drag stems into Studio Pro tracks, export WAV/AIFF/FLAC/MP3 |
 | M4 · ARA2 in Studio Pro | Drop Q Stem on an audio event and separate it in place |
@@ -65,10 +80,11 @@ If any step fails, send a screenshot plus the step number.
 
 ## For developers
 
-**Stack:** C++20 · [JUCE 9.0.7](https://juce.com) (fetched automatically by CMake) · CMake ≥ 3.22 · Inno Setup 6 for the installer.
+**Stack:** C++20 · [JUCE 9.0.7](https://juce.com) and [TagLib 2.3.2](https://taglib.org) (both fetched
+automatically by CMake) · CMake ≥ 3.22 · Inno Setup 6 for the installer.
 
 **How builds happen:** `.github/workflows/build.yml` runs on every push on a Windows runner:
-configure → build Release → verify outputs → build the installer → upload it to the run.
+configure → build Release → run unit tests → verify outputs → build the installer → upload it to the run.
 A push to `main` whose version (in `CMakeLists.txt`) hasn't been released yet also publishes a
 GitHub Release `vX.Y.Z` with the installer attached.
 
@@ -81,24 +97,45 @@ cmake --build build --config Release
 iscc /DAppVersion=0.0.1 /DArtefactsDir=build\QStem_artefacts\Release installer\QStem.iss
 ```
 
-Use `-DQSTEM_JUCE_DIR=C:\path\to\JUCE` to build against a local JUCE checkout instead of downloading it.
+Use `-DQSTEM_JUCE_DIR=...` / `-DQSTEM_TAGLIB_DIR=...` to build against local checkouts instead of
+downloading them. Run the tests with `ctest --test-dir build -C Release --output-on-failure`.
 
 **Layout**
 
 ```
-CMakeLists.txt            Project + plugin definition (version number lives here)
+CMakeLists.txt              Project, plugin and test definitions (version number lives here)
 Source/
-  PluginProcessor.*       Audio engine (M0: pass-through + peak metering)
-  PluginEditor.*          Main window
-  UI/Theme.h              All colours in one place (WCAG AA text contrast)
-  UI/LevelMeter.*         Peak meter with hold and clip light
-installer/QStem.iss       Windows installer script
-.github/workflows/        Automated Windows build + release
+  PluginProcessor.*         Audio engine: pass-through, preview playback, meters, saved state
+  PluginEditor.*            Main window (header, track panel, result cards, status bar)
+  Analysis/
+    TempoDetector.*         BPM: spectral-flux onsets + autocorrelation comb + kick-band half/double check
+    KeyDetector.*           Key: tonal spectral peaks + tuning estimate + chroma + key templates
+    MusicalKey.*            Key names, Camelot/Open Key codes, parsing of DJ software tags
+    TrackAnalyzer.*         Runs all analysis on a decoded track
+  IO/
+    AudioFileLoader.*       WAV/AIFF/FLAC/MP3 decoding (always to stereo)
+    TagIO.*                 BPM/key tag read/write (ID3v2 TBPM/TKEY, FLAC BPM/INITIALKEY)
+  Engine/
+    TrackSession.*          The loaded track: background load/analysis, preview transport
+    BatchCompare.*          Folder analysis vs existing tags, CSV report
+  UI/                       Theme, look-and-feel, waveform, result cards, meters
+Tests/                      Unit tests (synthetic music with known BPM/key, file + tag round-trips)
+installer/QStem.iss         Windows installer script
+.github/workflows/          Automated Windows build, tests and release
 ```
+
+**How the analysis works (and its limits)**
+
+- *BPM*: tested on synthetic grooves from 90 to 174 BPM at 44.1 and 48 kHz. It assumes a steady
+  tempo. Tracks with tempo changes get the dominant tempo.
+- *Key*: uses Krumhansl–Kessler templates, which handle the natural-minor progressions common in
+  house/EDM. The report also records what the Temperley templates would have said, so real-library
+  results can decide between them.
+- Synthetic tests only prove the code is correct. Real-world accuracy comes from **Compare folder**.
 
 **Releasing a new version:** bump `project(QStem VERSION x.y.z)` in `CMakeLists.txt` and merge to
 `main`. The workflow publishes `vx.y.z` automatically.
 
-**Licensing note:** JUCE is dual-licensed (AGPLv3 or the JUCE commercial licence). Fine for personal
-and private use. Before any public or paid release, review the JUCE licence, the separation-model
-licences, and add code signing.
+**Licensing note:** JUCE is dual-licensed (AGPLv3 or the JUCE commercial licence). TagLib is used
+under the MPL 1.1. Fine for personal and private use. Before any public or paid release, review the
+JUCE licence, the separation-model licences, and add code signing.

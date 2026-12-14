@@ -1,19 +1,20 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "Engine/TrackSession.h"
 #include <array>
 #include <atomic>
 
 /**
     QStemProcessor
     --------------
-    Milestone 0: a clean pass-through processor. Audio goes in and comes out
-    untouched; the only work done on the audio thread is measuring peak levels
-    so the editor can prove that audio is actually flowing through the plugin.
+    Audio passes through untouched unless the loaded track's preview is
+    playing, in which case the preview replaces it. Peak levels are measured
+    for the meters.
 
-    Later milestones add offline analysis (BPM/key) and stem separation. Those
-    run on background threads, never on the audio thread, so playback in the
-    DAW stays glitch-free.
+    All heavy work (decoding, BPM/key analysis, later stem separation) runs on
+    background threads inside TrackSession, never on the audio thread, so
+    playback in the DAW stays glitch-free.
 */
 class QStemProcessor final : public juce::AudioProcessor
 {
@@ -23,7 +24,7 @@ public:
 
     //==========================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
 
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -62,7 +63,12 @@ public:
 
     static constexpr int maxMeterChannels = 2;
 
+    /** The loaded track, its analysis and preview playback. */
+    TrackSession& getSession() noexcept     { return session; }
+
 private:
+    TrackSession session;
+
     std::array<std::atomic<float>, maxMeterChannels> peakLevels {};
     std::atomic<double> currentSampleRate { 0.0 };
     std::atomic<int>    currentBlockSize  { 0 };

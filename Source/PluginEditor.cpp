@@ -1,18 +1,29 @@
 #include "PluginEditor.h"
 #include "UI/Theme.h"
 
+using namespace QStemTheme;
+using Stage = TrackSession::Stage;
+
 namespace
 {
-    constexpr int defaultWidth  = 760;
-    constexpr int defaultHeight = 470;
+    constexpr int defaultWidth  = 1040;
+    constexpr int defaultHeight = 680;
     constexpr int padding       = 20;
-    constexpr int headerHeight  = 68;
-    constexpr int footerHeight  = 32;
-    constexpr int meterHeight   = 26;
-    constexpr int rowHeight     = 24;
+    constexpr int headerHeight  = 64;
+    constexpr int footerHeight  = 36;
+    constexpr int cardsHeight   = 206;
+    constexpr int gap           = 12;
 
-    // Any peak above this (~ -70 dBFS) counts as "audio is flowing".
-    constexpr float signalThreshold = 0.0003f;
+    juce::String formatTime (double seconds)
+    {
+        const auto total = juce::jmax (0, (int) seconds);
+        return juce::String (total / 60) + ":" + juce::String (total % 60).paddedLeft ('0', 2);
+    }
+
+    juce::String percent (int part, int whole)
+    {
+        return whole > 0 ? juce::String (juce::roundToInt (100.0 * part / whole)) + "%" : juce::String ("-");
+    }
 
     juce::String shortBuildId()
     {
@@ -23,184 +34,457 @@ namespace
     void drawPanel (juce::Graphics& g, juce::Rectangle<int> area)
     {
         const auto r = area.toFloat();
-        g.setColour (QStemTheme::panel);
-        g.fillRoundedRectangle (r, QStemTheme::cornerRadius);
-        g.setColour (QStemTheme::border);
-        g.drawRoundedRectangle (r.reduced (0.5f), QStemTheme::cornerRadius, 1.0f);
+        g.setColour (panel);
+        g.fillRoundedRectangle (r, cornerRadius);
+        g.setColour (border);
+        g.drawRoundedRectangle (r.reduced (0.5f), cornerRadius, 1.0f);
     }
 }
 
 //==============================================================================
 QStemEditor::QStemEditor (QStemProcessor& p)
-    : AudioProcessorEditor (&p), processor (p)
+    : AudioProcessorEditor (&p), processor (p), session (p.getSession())
 {
+    setLookAndFeel (&lookAndFeel);
     setTitle ("Q Stem");
 
+    QStemLookAndFeel::makePrimary (openButton);
+    openButton.setTooltip ("Open a WAV, AIFF, FLAC or MP3 file (or drag one onto this window)");
+    openButton.onClick = [this] { chooseTrack(); };
+    addAndMakeVisible (openButton);
+
+    compareButton.setTooltip ("Analyse a whole folder and compare with the BPM/key tags already in the files. "
+                              "Saves a report to your Desktop. Files are not changed.");
+    compareButton.onClick = [this] { chooseFolderToCompare(); };
+    addAndMakeVisible (compareButton);
+
+    playButton.setTooltip (isStandalone() ? "Play / pause the track (Space)" : "Play / pause the track through this plugin's output");
+    playButton.onClick = [this] { togglePlayback(); };
+    addAndMakeVisible (playButton);
+
+    cancelBatchButton.onClick = [this] { session.getBatchCompare().cancel(); };
+    addChildComponent (cancelBatchButton);
+
+    openReportButton.setTooltip ("Open the comparison report (CSV, opens in Excel or Sheets)");
+    openReportButton.onClick = [this]
+    {
+        const auto report = session.getBatchCompare().getProgress().reportFile;
+        if (report.existsAsFile() && ! report.startAsProcess())
+            report.revealToUser();
+    };
+    addChildComponent (openReportButton);
+
+    waveform.onSeek = [this] (double seconds) { session.setPositionSeconds (seconds); };
+    addChildComponent (waveform);
     addAndMakeVisible (leftMeter);
     addAndMakeVisible (rightMeter);
 
+    bpmCard.onMultiplierChanged = [this] (double m) { session.setBpmMultiplier (m); };
+    tagsCard.onWrite = [this] { confirmAndWriteTags(); };
+    tagsCard.onNotationChanged = [this] (TagIO::KeyNotation n) { session.setKeyNotation (n); };
+    addAndMakeVisible (bpmCard);
+    addAndMakeVisible (keyCard);
+    addAndMakeVisible (tagsCard);
+
+    session.addChangeListener (this);
+    session.getBatchCompare().addChangeListener (this);
+
+    // Space bar play/pause only in the standalone app: inside a DAW the
+    // space bar belongs to the DAW's own transport.
+    setWantsKeyboardFocus (isStandalone());
+
     setResizable (true, true);
-    setResizeLimits (640, 420, 1600, 1000);
+    setResizeLimits (900, 600, 2000, 1400);
     setSize (defaultWidth, defaultHeight);
 
+    refreshFromSession();
     startTimerHz (30);
 }
 
 QStemEditor::~QStemEditor()
 {
     stopTimer();
+    session.removeChangeListener (this);
+    session.getBatchCompare().removeChangeListener (this);
+    setLookAndFeel (nullptr);
+}
+
+bool QStemEditor::isStandalone() const
+{
+    return processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone;
 }
 
 //==============================================================================
+void QStemEditor::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    refreshFromSession();
+}
+
+void QStemEditor::refreshFromSession()
+{
+    const auto& state = session.getState();
+    const auto hasAudio = state.overview != nullptr;
+
+    waveform.setVisible (hasAudio);
+    waveform.setOverview (state.overview, state.lengthSeconds);
+    playButton.setEnabled (hasAudio);
+
+    bpmCard.update (state, session.getDisplayBpm());
+    keyCard.update (state);
+    tagsCard.update (state, session.getDisplayBpm(), session.getKeyNotation());
+
+    const auto& batch = session.getBatchCompare().getProgress();
+    cancelBatchButton.setVisible (batch.running);
+    openReportButton.setVisible (! batch.running && batch.reportFile.existsAsFile());
+    compareButton.setEnabled (! batch.running);
+
+    resized();   // footer buttons may have appeared or gone
+    repaint();
+}
+
 void QStemEditor::timerCallback()
 {
-    const auto left  = processor.takePeakLevel (0);
-    const auto right = processor.takePeakLevel (1);
+    leftMeter.setLevel (processor.takePeakLevel (0));
+    rightMeter.setLevel (processor.takePeakLevel (1));
 
-    leftMeter.setLevel (left);
-    rightMeter.setLevel (right);
+    const auto playing = session.isPlaying();
+    playButton.setButtonText (playing ? "Pause" : "Play");
 
-    // Only repaint the info panel when something it shows actually changed.
-    auto infoChanged = false;
+    const auto position = session.getPositionSeconds();
+    waveform.setPlayheadSeconds (position);
 
-    if (! audioSeen && juce::jmax (left, right) > signalThreshold)
+    const auto& state = session.getState();
+    const auto timeText = state.lengthSeconds > 0.0 ? formatTime (position) + " / " + formatTime (state.lengthSeconds)
+                                                    : juce::String();
+    if (timeText != lastTimeText)
     {
-        audioSeen = true;
-        infoChanged = true;
+        lastTimeText = timeText;
+        repaint (timeArea);
     }
 
-    // Sample rate / buffer size can change while the editor is open.
-    const auto sampleRate = processor.getCurrentSampleRate();
-    const auto blockSize  = processor.getCurrentBlockSize();
-
-    if (! juce::exactlyEqual (sampleRate, shownSampleRate) || blockSize != shownBlockSize)
+    if (transientStatus.isNotEmpty() && juce::Time::getMillisecondCounter() > transientStatusUntil)
     {
-        shownSampleRate = sampleRate;
-        shownBlockSize  = blockSize;
-        infoChanged = true;
+        transientStatus.clear();
+        repaint (footerArea);
+    }
+}
+
+//==============================================================================
+void QStemEditor::chooseTrack()
+{
+    const auto start = session.getState().file.existsAsFile()
+                           ? session.getState().file.getParentDirectory()
+                           : juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+
+    chooser = std::make_unique<juce::FileChooser> ("Open a track", start, AudioFileLoader::supportedWildcard());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [safeThis = juce::Component::SafePointer<QStemEditor> (this)] (const juce::FileChooser& fc)
+    {
+        if (safeThis == nullptr)
+            return;
+
+        const auto file = fc.getResult();
+        if (file.existsAsFile())
+            safeThis->session.loadFile (file);
+    });
+}
+
+void QStemEditor::chooseFolderToCompare()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose a folder of tracks to compare",
+                                                   juce::File::getSpecialLocation (juce::File::userMusicDirectory));
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [safeThis = juce::Component::SafePointer<QStemEditor> (this)] (const juce::FileChooser& fc)
+    {
+        if (safeThis == nullptr)
+            return;
+
+        const auto folder = fc.getResult();
+        if (folder.isDirectory())
+            safeThis->session.getBatchCompare().start (folder, true);
+    });
+}
+
+void QStemEditor::confirmAndWriteTags()
+{
+    const auto& state = session.getState();
+    if (state.stage != Stage::ready)
+        return;
+
+    const auto bpmText = TagIO::formatBpm (session.getDisplayBpm());
+    const auto keyText = TagIO::formatKey (state.analysis.key.key, session.getKeyNotation());
+
+    const auto options = juce::MessageBoxOptions()
+                             .withIconType (juce::MessageBoxIconType::NoIcon)
+                             .withTitle ("Write tags?")
+                             .withMessage ("Write BPM " + bpmText + " and key " + keyText + " into \""
+                                           + state.file.getFileName() + "\"?\n\n"
+                                           "Only the BPM and key tags change. The audio and all other "
+                                           "tags (artwork, cue points, comments) are left as they are.")
+                             .withButton ("Write tags", 1)
+                             .withButton ("Cancel", 0)
+                             .withAssociatedComponent (this);
+
+    juce::AlertWindow::showAsync (options, [safeThis = juce::Component::SafePointer<QStemEditor> (this)] (int result)
+    {
+        if (safeThis == nullptr || result != 1)
+            return;
+
+        const auto written = safeThis->session.writeTagsToFile();
+
+        if (written.wasOk())
+        {
+            safeThis->showTransientStatus ("Tags written to " + safeThis->session.getState().file.getFileName());
+        }
+        else
+        {
+            juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                              .withIconType (juce::MessageBoxIconType::NoIcon)
+                                              .withTitle ("Couldn't write tags")
+                                              .withMessage (written.getErrorMessage())
+                                              .withButton ("OK", 0)
+                                              .withAssociatedComponent (safeThis.getComponent()),
+                                          nullptr);
+        }
+    });
+}
+
+void QStemEditor::togglePlayback()
+{
+    session.setPlaying (! session.isPlaying());
+}
+
+void QStemEditor::showTransientStatus (const juce::String& message)
+{
+    transientStatus = message;
+    transientStatusUntil = juce::Time::getMillisecondCounter() + 5000;
+    repaint (footerArea);
+}
+
+bool QStemEditor::keyPressed (const juce::KeyPress& key)
+{
+    if (isStandalone() && key == juce::KeyPress::spaceKey && session.getState().overview != nullptr)
+    {
+        togglePlayback();
+        return true;
     }
 
-    if (infoChanged)
-        repaint (infoArea);
+    return false;
 }
 
-juce::String QStemEditor::describeHost() const
+//==============================================================================
+bool QStemEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    if (processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
-        return "Standalone app";
+    for (const auto& path : files)
+        if (AudioFileLoader::isSupportedFile (juce::File (path)))
+            return true;
 
-    const juce::PluginHostType host;
-    const juce::String description { host.getHostDescription() };
-
-    // Newer hosts (e.g. Fender Studio Pro) may not be in JUCE's list yet,
-    // so fall back to the host's executable name.
-    if (description.isEmpty() || description == "Unknown")
-        return juce::File (juce::PluginHostType::getHostPath()).getFileNameWithoutExtension();
-
-    return description;
+    return false;
 }
 
-juce::Array<QStemEditor::InfoRow> QStemEditor::buildInfoRows() const
+void QStemEditor::fileDragEnter (const juce::StringArray&, int, int)
 {
-    const auto sampleRate = processor.getCurrentSampleRate();
-    const auto blockSize  = processor.getCurrentBlockSize();
+    dragHighlight = true;
+    repaint();
+}
 
-    const juce::String notRunning { "Not running yet" };
+void QStemEditor::fileDragExit (const juce::StringArray&)
+{
+    dragHighlight = false;
+    repaint();
+}
 
-    juce::Array<InfoRow> rows;
-    rows.add ({ "Host",        describeHost() });
-    rows.add ({ "Format",      juce::AudioProcessor::getWrapperTypeDescription (processor.wrapperType) });
-    rows.add ({ "Sample rate", sampleRate > 0.0 ? juce::String (sampleRate / 1000.0, 1) + " kHz" : notRunning });
-    rows.add ({ "Buffer size", blockSize > 0 ? juce::String (blockSize) + " samples" : notRunning });
-    rows.add ({ "Version",     juce::String (JucePlugin_VersionString) + "  (build " + shortBuildId() + ")" });
-    return rows;
+void QStemEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    dragHighlight = false;
+
+    for (const auto& path : files)
+    {
+        const juce::File file (path);
+        if (AudioFileLoader::isSupportedFile (file))
+        {
+            session.loadFile (file);
+            break;   // one track at a time
+        }
+    }
+
+    repaint();
+}
+
+//==============================================================================
+juce::String QStemEditor::describeTrackFormat() const
+{
+    const auto& s = session.getState();
+    if (s.sampleRate <= 0.0)
+        return {};
+
+    juce::StringArray parts;
+    parts.add (s.file.getFileExtension().substring (1).toUpperCase());
+    auto khz = juce::String (s.sampleRate / 1000.0, 1);   // "44.1", "48.0"
+    if (khz.endsWith (".0"))
+        khz = khz.dropLastCharacters (2);
+    parts.add (khz + " kHz");
+    if (s.bitsPerSample > 0)
+        parts.add (juce::String (s.bitsPerSample) + "-bit");
+    parts.add (s.sourceChannels == 1 ? "Mono" : (s.sourceChannels == 2 ? "Stereo" : juce::String (s.sourceChannels) + " channels"));
+    parts.add (formatTime (s.lengthSeconds));
+    return parts.joinIntoString (juce::String::fromUTF8 ("  \xc2\xb7  "));
+}
+
+juce::String QStemEditor::statusText() const
+{
+    if (transientStatus.isNotEmpty())
+        return transientStatus;
+
+    const auto& batch = session.getBatchCompare().getProgress();
+
+    if (batch.running)
+        return batch.total > 0 ? "Comparing " + juce::String (batch.done + 1) + " of " + juce::String (batch.total)
+                                     + ": " + batch.currentFileName
+                               : juce::String ("Finding tracks...");
+
+    if (batch.error.isNotEmpty())
+        return batch.error;
+
+    if (batch.reportFile.existsAsFile() || batch.cancelled)
+    {
+        const auto& s = batch.summary;
+        juce::String text = (batch.cancelled ? "Stopped after " : "Compared ") + juce::String (s.analysed) + " tracks";
+
+        if (s.withKeyTag > 0)
+            text << ". Key matches tags: " << percent (s.same, s.withKeyTag)
+                 << " (close: " << percent (s.fifth + s.relative + s.parallel, s.withKeyTag) << ")";
+        else
+            text << ". No key tags to compare with";
+
+        if (s.withBpmTag > 0)
+            text << ". BPM matches: " << percent (s.bpmMatch, s.withBpmTag);
+
+        if (s.failed > 0)
+            text << ". " << s.failed << " couldn't be read";
+
+        return text + ".";
+    }
+
+    const auto& state = session.getState();
+    switch (state.stage)
+    {
+        case Stage::loading:   return "Loading " + state.file.getFileName() + "...";
+        case Stage::analysing: return "Analysing BPM and key...";
+        case Stage::failed:    return "Couldn't open the track.";
+        case Stage::ready:     return "Ready." + juce::String (isStandalone() ? " Space bar plays and pauses." : "");
+        case Stage::empty:     break;
+    }
+
+    return "Drop a track onto the window, or click Open track.";
 }
 
 //==============================================================================
 void QStemEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (QStemTheme::background);
+    g.fillAll (background);
+    const auto& state = session.getState();
 
-    // ---- Header: wordmark + tagline ---------------------------------------
+    // ---- Header ------------------------------------------------------------
     {
         auto area = headerArea.reduced (padding, 0);
-
-        const juce::FontOptions wordmarkFont (30.0f, juce::Font::bold);
+        const auto wordmarkFont = font (28.0f, true);
         juce::AttributedString wordmark;
-        wordmark.append ("Q", wordmarkFont, QStemTheme::accent);
-        wordmark.append (" Stem", wordmarkFont, QStemTheme::textPrimary);
+        wordmark.append ("Q", wordmarkFont, accent);
+        wordmark.append (" Stem", wordmarkFont, textPrimary);
         wordmark.setJustification (juce::Justification::centredLeft);
-        wordmark.draw (g, area.removeFromLeft (200).toFloat());
+        wordmark.draw (g, area.removeFromLeft (140).toFloat());
 
-        g.setColour (QStemTheme::textSecondary);
-        g.setFont (juce::FontOptions (14.0f));
-        g.drawText (juce::String::fromUTF8 ("Stem separation  \xc2\xb7  Key & BPM"), area, juce::Justification::centredRight);
+        g.setColour (textSecondary);
+        g.setFont (font (13.5f));
+        g.drawText ("Stem separation and key analysis", area.removeFromLeft (260), juce::Justification::centredLeft);
 
-        g.setColour (QStemTheme::border);
+        g.setColour (border);
         g.drawHorizontalLine (headerArea.getBottom() - 1, 0.0f, (float) getWidth());
     }
 
-    // ---- Status + system info panel ----------------------------------------
-    drawPanel (g, infoArea);
+    // ---- Track panel -------------------------------------------------------
+    drawPanel (g, trackArea);
+
+    if (state.stage == Stage::empty)
     {
-        auto area = infoArea.reduced (16, 12);
+        // Drop zone (above the transport row, which stays usable)
+        const auto zone = trackArea.reduced (16, 12).withTrimmedBottom (transportArea.getHeight() + 10).toFloat();
+        juce::Path outline;
+        outline.addRoundedRectangle (zone, 10.0f);
+        const float dashes[] = { 6.0f, 5.0f };
+        juce::Path dashed;
+        juce::PathStrokeType (1.5f).createDashedStroke (dashed, outline, dashes, 2);
+        g.setColour (dragHighlight ? accent : border.brighter (0.3f));
+        g.fillPath (dashed);
 
-        // Status line with a coloured dot
-        auto statusRow = area.removeFromTop (30);
+        auto text = zone.toNearestInt();
+        g.setColour (textPrimary);
+        g.setFont (font (20.0f, true));
+        g.drawText ("Drop a track here", text.withTrimmedBottom (28), juce::Justification::centred);
+        g.setColour (textSecondary);
+        g.setFont (font (14.0f));
+        g.drawText ("or click Open track.  WAV, AIFF, FLAC and MP3.", text.withTrimmedTop (28), juce::Justification::centred);
+    }
+    else
+    {
+        // File name + format line
+        auto info = trackInfoArea;
+        g.setColour (textPrimary);
+        g.setFont (font (17.0f, true));
+        g.drawText (state.file.getFileNameWithoutExtension(), info.removeFromTop (24), juce::Justification::centredLeft, true);
+        g.setColour (textSecondary);
+        g.setFont (font (13.0f));
+        g.drawText (describeTrackFormat(), info, juce::Justification::centredLeft, true);
 
-        // In the standalone app, opening the window is the whole M0 test (its
-        // audio input starts muted to avoid feedback), so it reads as "ready".
-        const auto isStandalone = processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone;
-        const auto isReady      = audioSeen || isStandalone;
-        const auto statusColour = isReady ? QStemTheme::ok : QStemTheme::warn;
-        const auto dot = statusRow.removeFromLeft (14).withSizeKeepingCentre (10, 10).toFloat();
-        g.setColour (statusColour);
-        g.fillEllipse (dot);
-
-        statusRow.removeFromLeft (8);
-        g.setColour (QStemTheme::textPrimary);
-        g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-        const auto statusText = audioSeen    ? "Audio is flowing through Q Stem"
-                              : isStandalone ? "Standalone app is running"
-                                             : "Loaded. Press play to send audio through Q Stem";
-        g.drawText (statusText, statusRow, juce::Justification::centredLeft);
-
-        area.removeFromTop (8);
-
-        // Label / value rows
-        for (const auto& row : buildInfoRows())
+        if (state.stage == Stage::failed)
         {
-            auto line = area.removeFromTop (rowHeight);
-
-            g.setColour (QStemTheme::textSecondary);
-            g.setFont (juce::FontOptions (14.0f));
-            g.drawText (row.label, line.removeFromLeft (120), juce::Justification::centredLeft);
-
-            g.setColour (QStemTheme::textPrimary);
-            g.drawText (row.value, line, juce::Justification::centredLeft, true);
+            auto msg = trackArea.reduced (24).withTrimmedTop (60);
+            g.setColour (clip);
+            g.setFont (font (15.0f, true));
+            g.drawText ("Couldn't open this track", msg.removeFromTop (24), juce::Justification::centredLeft);
+            drawWrappedText (g, state.error, msg.removeFromTop (60), font (14.0f), textPrimary);
         }
+        else if (state.stage == Stage::loading)
+        {
+            g.setColour (textSecondary);
+            g.setFont (font (15.0f));
+            g.drawText ("Loading...", trackArea.withTrimmedTop (60), juce::Justification::centred);
+        }
+
+        // Time readout next to the play button
+        g.setColour (textPrimary);
+        g.setFont (font (14.0f));
+        g.drawText (lastTimeText, timeArea, juce::Justification::centredLeft);
     }
 
-    // ---- Meter panel ---------------------------------------------------------
-    drawPanel (g, meterPanelArea);
+    // ---- Footer ------------------------------------------------------------
     {
-        auto title = meterPanelArea.reduced (16, 10).removeFromTop (20);
-        g.setColour (QStemTheme::textSecondary);
-        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-        g.drawText ("INPUT LEVEL", title, juce::Justification::centredLeft);
-    }
-
-    // ---- Footer --------------------------------------------------------------
-    {
-        g.setColour (QStemTheme::border);
+        g.setColour (border);
         g.drawHorizontalLine (footerArea.getY(), 0.0f, (float) getWidth());
 
         auto area = footerArea.reduced (padding, 0);
-        g.setColour (QStemTheme::textSecondary);
-        g.setFont (juce::FontOptions (13.0f));
-        g.drawText (juce::String::fromUTF8 ("Milestone 0  \xc2\xb7  Build pipeline test"), area, juce::Justification::centredLeft);
-        g.drawText ("Stem separation and key detection arrive in the next milestones",
-                    area, juce::Justification::centredRight, true);
+        g.setFont (font (12.5f));
+        g.setColour (textSecondary);
+        const auto versionText = "v" + juce::String (JucePlugin_VersionString) + "  (" + shortBuildId() + ")";
+        g.drawText (versionText, area.removeFromRight (140), juce::Justification::centredRight);
+
+        if (cancelBatchButton.isVisible())  area.removeFromRight (cancelBatchButton.getWidth() + 10);
+        if (openReportButton.isVisible())   area.removeFromRight (openReportButton.getWidth() + 10);
+
+        g.setFont (font (13.5f));
+        g.setColour (session.getState().stage == Stage::failed || session.getBatchCompare().getProgress().error.isNotEmpty()
+                         ? clip : textPrimary);
+        g.drawText (statusText(), area, juce::Justification::centredLeft, true);
+    }
+}
+
+void QStemEditor::paintOverChildren (juce::Graphics& g)
+{
+    if (dragHighlight)
+    {
+        g.setColour (accent);
+        g.drawRect (getLocalBounds(), 3);
     }
 }
 
@@ -211,17 +495,52 @@ void QStemEditor::resized()
     headerArea = area.removeFromTop (headerHeight);
     footerArea = area.removeFromBottom (footerHeight);
 
+    // Header buttons, right-aligned
+    {
+        auto buttons = headerArea.reduced (padding, 14);
+        openButton.setBounds (buttons.removeFromRight (140));
+        buttons.removeFromRight (10);
+        compareButton.setBounds (buttons.removeFromRight (160));
+    }
+
+    // Footer buttons, left of the version text
+    {
+        auto buttons = footerArea.reduced (padding, 5);
+        buttons.removeFromRight (140 + 10);
+        cancelBatchButton.setBounds (buttons.removeFromRight (80));
+        if (cancelBatchButton.isVisible())
+            buttons.removeFromRight (10);
+        openReportButton.setBounds (buttons.removeFromRight (110));
+    }
+
     area.reduce (padding, padding);
 
-    // Meter panel: title + two meters
-    const auto meterPanelHeight = 10 + 20 + 8 + meterHeight * 2 + 8 + 12;
-    meterPanelArea = area.removeFromBottom (meterPanelHeight);
-    area.removeFromBottom (12);
-    infoArea = area;
+    // Cards row
+    auto cards = area.removeFromBottom (cardsHeight);
+    area.removeFromBottom (gap);
+    const auto cardWidth = (cards.getWidth() - 2 * gap) / 3;
+    bpmCard.setBounds (cards.removeFromLeft (cardWidth));
+    cards.removeFromLeft (gap);
+    keyCard.setBounds (cards.removeFromLeft (cardWidth));
+    cards.removeFromLeft (gap);
+    tagsCard.setBounds (cards);
 
-    auto meters = meterPanelArea.reduced (16, 10);
-    meters.removeFromTop (20 + 8);
-    leftMeter.setBounds (meters.removeFromTop (meterHeight));
-    meters.removeFromTop (8);
-    rightMeter.setBounds (meters.removeFromTop (meterHeight));
+    // Track panel
+    trackArea = area;
+    auto inner = trackArea.reduced (16, 12);
+    trackInfoArea = inner.removeFromTop (44);
+    inner.removeFromTop (6);
+
+    transportArea = inner.removeFromBottom (36);
+    inner.removeFromBottom (8);
+    waveform.setBounds (inner);
+
+    auto transport = transportArea;
+    playButton.setBounds (transport.removeFromLeft (90));
+    transport.removeFromLeft (14);
+    timeArea = transport.removeFromLeft (120);
+
+    auto meters = transport.removeFromRight (juce::jmin (280, transport.getWidth()));
+    leftMeter.setBounds (meters.removeFromTop (meters.getHeight() / 2).reduced (0, 1));
+    rightMeter.setBounds (meters.reduced (0, 1));
 }
