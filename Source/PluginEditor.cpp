@@ -62,6 +62,24 @@ QStemEditor::QStemEditor (QStemProcessor& p)
     playButton.onClick = [this] { togglePlayback(); };
     addAndMakeVisible (playButton);
 
+    // Preview volume: -60 dB (silent) to +6 dB, double-click resets to 0 dB.
+    volumeSlider.setRange (TrackSession::minVolumeDb, TrackSession::maxVolumeDb, 0.5);
+    volumeSlider.setSkewFactorFromMidPoint (-12.0);   // finer control around normal levels
+    volumeSlider.setDoubleClickReturnValue (true, 0.0);
+    volumeSlider.setValue (session.getPreviewVolumeDb(), juce::dontSendNotification);
+    volumeSlider.setTitle ("Preview volume");
+    volumeSlider.setTooltip ("Preview volume (double-click to reset to 0 dB)");
+    volumeSlider.textFromValueFunction = [] (double db)
+    {
+        return db <= TrackSession::minVolumeDb ? juce::String ("Muted") : juce::String (db, 1) + " dB";
+    };
+    volumeSlider.onValueChange = [this]
+    {
+        session.setPreviewVolumeDb (volumeSlider.getValue());
+        repaint (volumeLabelArea);
+    };
+    addAndMakeVisible (volumeSlider);
+
     cancelBatchButton.onClick = [this] { session.getBatchCompare().cancel(); };
     addChildComponent (cancelBatchButton);
 
@@ -128,6 +146,8 @@ void QStemEditor::refreshFromSession()
     waveform.setVisible (hasAudio);
     waveform.setOverview (state.overview, state.lengthSeconds);
     playButton.setEnabled (hasAudio);
+
+    volumeSlider.setValue (session.getPreviewVolumeDb(), juce::dontSendNotification);
 
     bpmCard.update (state, session.getDisplayBpm());
     keyCard.update (state);
@@ -328,6 +348,13 @@ juce::String QStemEditor::describeTrackFormat() const
         parts.add (juce::String (s.bitsPerSample) + "-bit");
     parts.add (s.sourceChannels == 1 ? "Mono" : (s.sourceChannels == 2 ? "Stereo" : juce::String (s.sourceChannels) + " channels"));
     parts.add (formatTime (s.lengthSeconds));
+
+    // Damaged files load anyway; say so, so odd results can be explained.
+    if (s.truncated)
+        parts.add ("file ends early (damaged?)");
+    if (s.skippedSeconds > 0.0)
+        parts.add (juce::String (juce::roundToInt (s.skippedSeconds)) + " s unreadable, played as silence");
+
     return parts.joinIntoString (juce::String::fromUTF8 ("  \xc2\xb7  "));
 }
 
@@ -458,6 +485,17 @@ void QStemEditor::paint (juce::Graphics& g)
         g.drawText (lastTimeText, timeArea, juce::Justification::centredLeft);
     }
 
+    // Volume label + value (shown even before a track is loaded)
+    {
+        auto label = volumeLabelArea;
+        g.setFont (font (13.0f));
+        g.setColour (textSecondary);
+        g.drawText ("Volume", label.removeFromLeft (54), juce::Justification::centredLeft);
+        g.setColour (textPrimary);
+        g.drawText (volumeSlider.getTextFromValue (volumeSlider.getValue()), label.removeFromRight (62),
+                    juce::Justification::centredRight);
+    }
+
     // ---- Footer ------------------------------------------------------------
     {
         g.setColour (border);
@@ -540,7 +578,13 @@ void QStemEditor::resized()
     transport.removeFromLeft (14);
     timeArea = transport.removeFromLeft (120);
 
-    auto meters = transport.removeFromRight (juce::jmin (280, transport.getWidth()));
+    auto meters = transport.removeFromRight (juce::jmin (260, transport.getWidth() / 3));
     leftMeter.setBounds (meters.removeFromTop (meters.getHeight() / 2).reduced (0, 1));
     rightMeter.setBounds (meters.reduced (0, 1));
+
+    // Volume: "Volume" label, slider, value readout
+    transport.removeFromRight (24);
+    auto volume = transport.removeFromRight (juce::jmin (300, transport.getWidth()));
+    volumeLabelArea = volume;
+    volumeSlider.setBounds (volume.withTrimmedLeft (58).withTrimmedRight (66));
 }

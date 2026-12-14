@@ -138,6 +138,144 @@ namespace TestSignals
         }
     }
 
+    //==========================================================================
+    // A more realistic tech-house arrangement: a loud kick tuned to its own
+    // note (producers often don't tune kicks to the key), an off-beat saw
+    // bass rich in harmonics, sparse chord stabs and hats. This is the kind
+    // of material where whole-track key detection goes wrong in practice.
+
+    /** Kick with a fast pitch drop onto 'kickHz' and a long, tonal tail. */
+    inline void addTunedKick (juce::AudioBuffer<float>& buffer, double sampleRate, double bpm,
+                              double kickHz, float gain = 1.0f)
+    {
+        const auto beatSamples = 60.0 * sampleRate / bpm;
+        const auto length = (int) (0.45 * sampleRate);
+        std::vector<float> kick ((size_t) length);
+
+        double phase = 0.0;
+        for (int i = 0; i < length; ++i)
+        {
+            const auto t = i / sampleRate;
+            const auto freq = kickHz * (1.0 + 2.5 * std::exp (-t / 0.012));
+            phase += 2.0 * pi * freq / sampleRate;
+            kick[(size_t) i] = (float) (std::sin (phase) * std::exp (-t / 0.16));
+        }
+
+        auto* out = buffer.getWritePointer (0);
+        for (int beat = 0; ; ++beat)
+        {
+            const auto start = (int) std::llround (beat * beatSamples);
+            if (start >= buffer.getNumSamples())
+                break;
+            for (int i = 0; i < length && start + i < buffer.getNumSamples(); ++i)
+                out[start + i] += gain * kick[(size_t) i];
+        }
+    }
+
+    /** Low-passed saw: harmonic h has amplitude (1/h) * lowpass(h * f). */
+    inline void addSaw (float* out, int numSamples, double sampleRate, int start, int length,
+                        double frequency, float gain, double cutoffHz)
+    {
+        const auto attack = (int) (0.004 * sampleRate);
+        const auto release = (int) (0.03 * sampleRate);
+
+        std::vector<double> amps;
+        for (int h = 1; h <= 24 && frequency * h < sampleRate * 0.45; ++h)
+        {
+            const auto ratio = frequency * h / cutoffHz;
+            amps.push_back (1.0 / h / std::sqrt (1.0 + ratio * ratio * ratio * ratio));
+        }
+
+        for (int i = 0; i < length && start + i < numSamples; ++i)
+        {
+            const auto theta = 2.0 * pi * frequency * i / sampleRate;
+            const auto twoCos = 2.0 * std::cos (theta);
+            double prev = 0.0, current = std::sin (theta), sample = 0.0;
+
+            for (auto a : amps)
+            {
+                sample += current * a;
+                const auto next = twoCos * current - prev;
+                prev = current;
+                current = next;
+            }
+
+            float env = 1.0f;
+            if (i < attack)                env = (float) i / (float) attack;
+            else if (i > length - release) env = (float) (length - i) / (float) release;
+
+            out[start + i] += gain * env * (float) sample;
+        }
+    }
+
+    /** Minor-key tech-house groove. 'chordRoots' are semitones above the
+        tonic, one per bar, cycling (e.g. {0} = one-chord groove, {0, 8, 10, 0}). */
+    inline juce::AudioBuffer<float> makeTechHouse (double sampleRate, double seconds, double bpm,
+                                                   int tonicPitchClass, double kickHz,
+                                                   const std::vector<int>& chordRoots,
+                                                   bool withStabs = true)
+    {
+        juce::AudioBuffer<float> buffer (1, (int) (seconds * sampleRate));
+        buffer.clear();
+        auto* out = buffer.getWritePointer (0);
+        const auto numSamples = buffer.getNumSamples();
+        const auto beatSamples = 60.0 * sampleRate / bpm;
+
+        addTunedKick (buffer, sampleRate, bpm, kickHz, 0.9f);
+
+        // Hats and claps from the simple loop, quieter.
+        juce::AudioBuffer<float> drums (1, numSamples);
+        drums.clear();
+        addDrumLoop (drums, sampleRate, bpm, 0.0f);   // gain 0: kick off; we add hats below
+        juce::Random random (99);
+        for (int beat = 0; ; ++beat)
+        {
+            const auto hatStart = (int) std::llround ((beat + 0.5) * beatSamples);
+            if (hatStart >= numSamples)
+                break;
+            float previous = 0.0f;
+            for (int i = 0; i < (int) (0.06 * sampleRate) && hatStart + i < numSamples; ++i)
+            {
+                const auto noise = random.nextFloat() * 2.0f - 1.0f;
+                out[hatStart + i] += 0.25f * (noise - previous) * (float) std::exp (-(i / sampleRate) / 0.015);
+                previous = noise;
+            }
+        }
+
+        const auto barSamples = 4.0 * beatSamples;
+        for (int bar = 0; bar * barSamples < numSamples; ++bar)
+        {
+            const auto rootOffset = chordRoots[(size_t) bar % chordRoots.size()];
+            const auto rootPc = (tonicPitchClass + rootOffset) % 12;
+
+            // Is this chord minor in natural minor? i, iv, v are minor; III, VI, VII major.
+            const auto minorChord = rootOffset == 0 || rootOffset == 5 || rootOffset == 7;
+
+            // Bass: off-beat 8ths, octave 1 (MIDI 29..40, i.e. F1..E2), bright-ish saw.
+            const auto bassMidi = 29 + ((rootPc - 5 + 12) % 12);
+            for (int q = 0; q < 4; ++q)
+            {
+                const auto start = (int) (bar * barSamples + (q + 0.5) * beatSamples);
+                addSaw (out, numSamples, sampleRate, start, (int) (0.4 * beatSamples),
+                        midiToHz (bassMidi), 0.35f, 900.0);
+            }
+
+            // Stabs: short chord on the "and" of 2 and 4, octave 4.
+            if (withStabs)
+            {
+                for (auto beatPos : { 1.5, 3.5 })
+                {
+                    const auto start = (int) (bar * barSamples + beatPos * beatSamples);
+                    for (auto interval : { 0, minorChord ? 3 : 4, 7 })
+                        addSaw (out, numSamples, sampleRate, start, (int) (0.3 * beatSamples),
+                                midiToHz (60 + rootPc + interval), 0.07f, 2500.0);
+                }
+            }
+        }
+
+        return buffer;
+    }
+
     inline juce::AudioBuffer<float> makeTrack (double sampleRate, double seconds, double bpm,
                                                int tonicPitchClass = -1, bool minor = false,
                                                double a4 = 440.0, Style style = Style::a)

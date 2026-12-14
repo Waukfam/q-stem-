@@ -9,6 +9,12 @@
     Always returns stereo (mono files are duplicated, extra channels beyond
     two are folded in) so playback and later stem separation have one shape
     to deal with. Reads in chunks so a long decode can be cancelled.
+
+    Damaged files are handled the way DJ software handles them: a file that
+    ends early is loaded up to where it ends, and a short unreadable stretch
+    is replaced with silence (reported in skippedSeconds) instead of failing
+    the whole track. On Windows, MP3s are decoded by Windows' own decoder
+    first, with JUCE's decoder as the fallback.
 */
 namespace AudioFileLoader
 {
@@ -19,6 +25,8 @@ namespace AudioFileLoader
         int          sourceChannels = 0;
         int          bitsPerSample = 0;      // 0 for compressed formats
         juce::String formatName;             // e.g. "WAV file", "MP3 file"
+        double       skippedSeconds = 0.0;   // unreadable audio replaced by silence (damaged files)
+        bool         truncated = false;      // the file ended earlier than its header said
 
         double lengthSeconds() const noexcept
         {

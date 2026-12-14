@@ -8,6 +8,7 @@ namespace
     const juce::Identifier propFile      { "file" };
     const juce::Identifier propMultiplier{ "bpmMultiplier" };
     const juce::Identifier propNotation  { "keyNotation" };
+    const juce::Identifier propVolume    { "previewVolumeDb" };
 
     /** Runs a function on the pool thread with access to shouldExit(). */
     class Job final : public juce::ThreadPoolJob
@@ -65,6 +66,8 @@ struct TrackSession::Loaded
     int          sourceChannels = 0;
     int          bitsPerSample = 0;
     juce::String formatName;
+    double       skippedSeconds = 0.0;
+    bool         truncated = false;
     std::shared_ptr<const Overview> overview;
 };
 
@@ -151,6 +154,8 @@ void TrackSession::startJob (int thisGeneration, juce::File file)
         loaded->sourceChannels = decoded.sourceChannels;
         loaded->bitsPerSample  = decoded.bitsPerSample;
         loaded->formatName     = decoded.formatName;
+        loaded->skippedSeconds = decoded.skippedSeconds;
+        loaded->truncated      = decoded.truncated;
         loaded->audio          = std::make_shared<juce::AudioBuffer<float>> (std::move (decoded.stereo));
         loaded->overview       = makeOverview (*loaded->audio);
 
@@ -188,6 +193,8 @@ void TrackSession::applyLoaded (int thisGeneration, std::shared_ptr<Loaded> load
     state.sourceChannels = loaded->sourceChannels;
     state.bitsPerSample  = loaded->bitsPerSample;
     state.formatName     = loaded->formatName;
+    state.skippedSeconds = loaded->skippedSeconds;
+    state.truncated      = loaded->truncated;
     state.overview       = loaded->overview;
     sendChangeMessage();
 }
@@ -299,6 +306,18 @@ void TrackSession::setPlaying (bool shouldPlay)
     transport.start();
 }
 
+void TrackSession::setPreviewVolumeDb (double db)
+{
+    previewVolumeDb = juce::jlimit (minVolumeDb, maxVolumeDb, db);
+
+    // At the bottom of the range the preview is fully silent. The transport
+    // ramps gain changes internally, so moving the slider never clicks.
+    const auto gain = previewVolumeDb <= minVolumeDb ? 0.0f
+                                                     : juce::Decibels::decibelsToGain ((float) previewVolumeDb);
+    transport.setGain (gain);
+    updatePersistedState();
+}
+
 void TrackSession::setPositionSeconds (double seconds)
 {
     transport.setPosition (juce::jlimit (0.0, juce::jmax (0.0, state.lengthSeconds), seconds));
@@ -311,6 +330,7 @@ void TrackSession::updatePersistedState()
     tree.setProperty (propFile, state.file.getFullPathName(), nullptr);
     tree.setProperty (propMultiplier, state.bpmMultiplier, nullptr);
     tree.setProperty (propNotation, keyNotation == TagIO::KeyNotation::camelot ? "camelot" : "standard", nullptr);
+    tree.setProperty (propVolume, previewVolumeDb, nullptr);
 
     const juce::ScopedLock lock (persistLock);
     persisted = tree;
@@ -337,6 +357,7 @@ void TrackSession::restoreState (const juce::ValueTree& tree)
 
         self->setKeyNotation (tree.getProperty (propNotation).toString() == "camelot" ? TagIO::KeyNotation::camelot
                                                                                       : TagIO::KeyNotation::standard);
+        self->setPreviewVolumeDb ((double) tree.getProperty (propVolume, 0.0));
 
         const auto path = tree.getProperty (propFile).toString();
         if (path.isNotEmpty() && juce::File::isAbsolutePath (path))

@@ -31,6 +31,10 @@ QStemLookAndFeel::QStemLookAndFeel()
     setColour (juce::PopupMenu::highlightedBackgroundColourId, accent.withAlpha (0.25f));
     setColour (juce::PopupMenu::highlightedTextColourId,       textPrimary);
 
+    setColour (juce::Slider::backgroundColourId, panelRaised.brighter (0.15f));
+    setColour (juce::Slider::trackColourId,      accent);
+    setColour (juce::Slider::thumbColourId,      textPrimary);
+
     setColour (juce::AlertWindow::backgroundColourId, panel);
     setColour (juce::AlertWindow::textColourId,       textPrimary);
     setColour (juce::AlertWindow::outlineColourId,    border);

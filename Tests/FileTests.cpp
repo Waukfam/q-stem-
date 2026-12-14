@@ -198,6 +198,39 @@ public:
             expectEquals (reloaded.stereo.getNumSamples(), audio.stereo.getNumSamples());
         }
 
+        beginTest ("Damaged MP3s still load (truncated download, corrupted frames)");
+        {
+            const auto fixture = juce::File (QSTEM_TEST_DATA_DIR).getChildFile ("tone-a440-3s.mp3");
+            juce::MemoryBlock bytes;
+            expect (fixture.loadFileAsData (bytes));
+
+            // Truncated: the header promises 3 s but the file ends at ~60 %.
+            const auto truncated = tempDir.getChildFile ("truncated.mp3");
+            expect (truncated.replaceWithData (bytes.getData(), bytes.getSize() * 6 / 10));
+
+            AudioFileLoader::LoadedAudio audio;
+            auto result = AudioFileLoader::load (truncated, audio);
+            logMessage ("  truncated: " + (result.wasOk() ? juce::String ("ok, ") + juce::String (audio.lengthSeconds(), 2) + " s"
+                                                          : result.getErrorMessage()));
+            expect (result.wasOk(), "truncated MP3 should load what's there: " + result.getErrorMessage());
+            expect (audio.lengthSeconds() > 1.0 && audio.lengthSeconds() <= 3.1);
+
+            // Corrupted: garbage written over a stretch of frames in the middle.
+            juce::MemoryBlock damaged (bytes);
+            auto* data = static_cast<juce::uint8*> (damaged.getData());
+            for (size_t i = bytes.getSize() * 4 / 10; i < bytes.getSize() * 5 / 10; ++i)
+                data[i] = (juce::uint8) ((i * 7) & 0xff);
+
+            const auto corrupted = tempDir.getChildFile ("corrupted.mp3");
+            expect (corrupted.replaceWithData (damaged.getData(), damaged.getSize()));
+
+            result = AudioFileLoader::load (corrupted, audio);
+            logMessage ("  corrupted: " + (result.wasOk() ? juce::String ("ok, ") + juce::String (audio.lengthSeconds(), 2) + " s"
+                                                          : result.getErrorMessage()));
+            expect (result.wasOk(), "corrupted MP3 should load around the damage: " + result.getErrorMessage());
+            expectGreaterThan (audio.stereo.getMagnitude (0, 0, audio.stereo.getNumSamples()), 0.2f);
+        }
+
         beginTest ("Mixed In Key style comment is understood");
         {
             const auto file = tempDir.getChildFile ("comment.wav");

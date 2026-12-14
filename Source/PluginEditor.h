@@ -66,6 +66,8 @@ private:
     juce::TextButton cancelBatchButton { "Cancel" };
     juce::TextButton openReportButton  { "Open report" };
 
+    juce::Slider volumeSlider { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
+
     WaveformView waveform;
     LevelMeter leftMeter  { "L" };
     LevelMeter rightMeter { "R" };
@@ -77,7 +79,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 
     // Layout areas, computed in resized() and drawn in paint().
-    juce::Rectangle<int> headerArea, trackArea, trackInfoArea, transportArea, footerArea, timeArea;
+    juce::Rectangle<int> headerArea, trackArea, trackInfoArea, transportArea, footerArea, timeArea, volumeLabelArea;
 
     bool dragHighlight = false;
     juce::String transientStatus;
