@@ -1,0 +1,123 @@
+# =============================================================================
+#  Q Stem — Windows build
+#
+#  Every push builds Q Stem on a Windows machine and attaches the installer to
+#  the run (Actions tab → the run → "Artifacts").
+#
+#  When code lands on main with a version number that hasn't been released yet
+#  (see project(QStem VERSION ...) in CMakeLists.txt), the build also publishes
+#  a GitHub Release "vX.Y.Z" with the installer attached. That's the easiest
+#  place to download it from. Bump the version to publish a new release.
+# =============================================================================
+name: Build (Windows)
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed only to publish Releases from main
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Read version from CMakeLists.txt
+        id: version
+        shell: pwsh
+        run: |
+          $match = Select-String -Path CMakeLists.txt -Pattern 'project\(QStem VERSION ([0-9.]+)'
+          if (-not $match) { throw "Could not find the project version in CMakeLists.txt" }
+          $version = $match.Matches[0].Groups[1].Value
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "short_sha=$("${{ github.sha }}".Substring(0, 7))" >> $env:GITHUB_OUTPUT
+
+      - name: Configure
+        run: cmake -B build -A x64 -DQSTEM_BUILD_ID=${{ github.sha }}
+
+      - name: Build (Release)
+        run: cmake --build build --config Release --parallel
+
+      - name: Check the build output
+        shell: pwsh
+        run: |
+          $artefacts = "build/QStem_artefacts/Release"
+          $required = @("$artefacts/VST3/Q Stem.vst3", "$artefacts/Standalone/Q Stem.exe")
+          foreach ($path in $required) {
+            if (-not (Test-Path $path)) { throw "Missing build output: $path" }
+          }
+          Get-ChildItem -Recurse "$artefacts/VST3" | Select-Object FullName, Length | Format-Table -AutoSize
+
+      - name: Install Inno Setup (if needed)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup is not available" }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & $env:ISCC `
+            "/DAppVersion=${{ steps.version.outputs.version }}" `
+            "/DArtefactsDir=$PWD\build\QStem_artefacts\Release" `
+            "/DOutputDir=$PWD\dist" `
+            installer\QStem.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          Get-ChildItem dist
+
+      - name: Upload installer to this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: QStem-${{ steps.version.outputs.version }}-${{ steps.version.outputs.short_sha }}-Windows
+          path: dist/*.exe
+          if-no-files-found: error
+
+      - name: Decide whether to publish a release
+        id: release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Publish only if this version hasn't been released yet, so ordinary
+          # pushes never overwrite an installer people have already downloaded.
+          gh release view "v${{ steps.version.outputs.version }}" --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "v${{ steps.version.outputs.version }} is already released; bump the version in CMakeLists.txt to publish a new one."
+            "publish=false" >> $env:GITHUB_OUTPUT
+          } else {
+            "publish=true" >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+
+      - name: Publish GitHub Release
+        if: steps.release.outputs.publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Q Stem ${{ steps.version.outputs.version }}
+          files: dist/*.exe
+          prerelease: ${{ startsWith(steps.version.outputs.version, '0.') }}
+          body: |
+            **Install:** download `QStem-${{ steps.version.outputs.version }}-Windows-Setup.exe` below and run it.
+            Windows may say "Windows protected your PC" because the installer isn't code-signed yet: click **More info → Run anyway**.
+
+            Then in Studio Pro: open **Plug-in Manager**, click **Scan**, and look for **Q Stem** under Effects.
+            See the README for the full step-by-step test.
