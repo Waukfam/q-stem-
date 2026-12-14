@@ -1,0 +1,162 @@
+#pragma once
+
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <cmath>
+#include <vector>
+
+/**
+    Synthetic test material with a known BPM and key: a four-on-the-floor
+    drum loop plus a chord progression with bass. Deterministic (fixed random
+    seed) so test results never flake.
+*/
+namespace TestSignals
+{
+    constexpr double pi = juce::MathConstants<double>::pi;
+
+    inline double midiToHz (double midi, double a4 = 440.0)
+    {
+        return a4 * std::pow (2.0, (midi - 69.0) / 12.0);
+    }
+
+    /** Kick on every beat, clap on 2 and 4, closed hat on the off-beats. */
+    inline void addDrumLoop (juce::AudioBuffer<float>& buffer, double sampleRate, double bpm, float gain = 1.0f)
+    {
+        juce::Random random (1234);
+        const auto beatSamples = 60.0 * sampleRate / bpm;
+        const auto numSamples = buffer.getNumSamples();
+        auto* out = buffer.getWritePointer (0);
+
+        for (int beat = 0; ; ++beat)
+        {
+            const auto start = (int) std::llround (beat * beatSamples);
+            if (start >= numSamples)
+                break;
+
+            // Kick: pitch drops 120 -> 50 Hz, ~250 ms decay.
+            double phase = 0.0;
+            for (int i = 0; i < (int) (0.3 * sampleRate) && start + i < numSamples; ++i)
+            {
+                const auto t = i / sampleRate;
+                const auto freq = 50.0 + 70.0 * std::exp (-t / 0.03);
+                phase += 2.0 * pi * freq / sampleRate;
+                out[start + i] += gain * 0.9f * (float) (std::sin (phase) * std::exp (-t / 0.09));
+            }
+
+            // Clap on beats 2 and 4 (index 1 and 3).
+            if (beat % 2 == 1)
+            {
+                for (int i = 0; i < (int) (0.15 * sampleRate) && start + i < numSamples; ++i)
+                {
+                    const auto t = i / sampleRate;
+                    out[start + i] += gain * 0.35f * (random.nextFloat() * 2.0f - 1.0f) * (float) std::exp (-t / 0.04);
+                }
+            }
+
+            // Off-beat hat: short high-passed noise burst.
+            const auto hatStart = (int) std::llround ((beat + 0.5) * beatSamples);
+            float previous = 0.0f;
+            for (int i = 0; i < (int) (0.05 * sampleRate) && hatStart + i < numSamples; ++i)
+            {
+                const auto t = i / sampleRate;
+                const auto noise = random.nextFloat() * 2.0f - 1.0f;
+                out[hatStart + i] += gain * 0.2f * (noise - previous) * (float) std::exp (-t / 0.012);
+                previous = noise;
+            }
+        }
+    }
+
+    /** A harmonic-rich tone (like a saw with softened top end). */
+    inline void addTone (float* out, int numSamples, double sampleRate, int start, int length,
+                         double frequency, float gain)
+    {
+        const auto attack  = (int) (0.01 * sampleRate);
+        const auto release = (int) (0.05 * sampleRate);
+
+        int numHarmonics = 0;
+        while (numHarmonics < 8 && frequency * (numHarmonics + 1) < sampleRate * 0.45)
+            ++numHarmonics;
+
+        for (int i = 0; i < length && start + i < numSamples; ++i)
+        {
+            // sin(h*theta) via the Chebyshev recurrence: one sin/cos per sample.
+            const auto theta = 2.0 * pi * frequency * i / sampleRate;
+            const auto twoCos = 2.0 * std::cos (theta);
+            double prev = 0.0, current = std::sin (theta), sample = 0.0;
+
+            for (int h = 1; h <= numHarmonics; ++h)
+            {
+                sample += current / h;
+                const auto next = twoCos * current - prev;
+                prev = current;
+                current = next;
+            }
+
+            float env = 1.0f;
+            if (i < attack)                env = (float) i / (float) attack;
+            else if (i > length - release) env = (float) (length - i) / (float) release;
+
+            out[start + i] += gain * env * (float) sample;
+        }
+    }
+
+    /** Chord progression styles. Each is four chords, one per 'chordSeconds'.
+          major A: I-IV-V-I        major B: I-V-vi-IV (pop)
+          minor A: i-VI-VII-i      minor B: i-iv-v-i  (both natural minor, common in EDM) */
+    enum class Style { a, b };
+
+    inline void addProgression (juce::AudioBuffer<float>& buffer, double sampleRate,
+                                int tonicPitchClass, bool minor, double chordSeconds = 2.0,
+                                double a4 = 440.0, float gain = 0.12f, Style style = Style::a)
+    {
+        // Chord roots in semitones above the tonic, and whether the triad is minor.
+        struct Chord { int root; bool minorTriad; };
+        const std::vector<Chord> majorA { { 0, false }, { 5, false }, { 7, false }, { 0, false } };
+        const std::vector<Chord> majorB { { 0, false }, { 7, false }, { 9, true  }, { 5, false } };
+        const std::vector<Chord> minorA { { 0, true  }, { 8, false }, { 10, false }, { 0, true } };
+        const std::vector<Chord> minorB { { 0, true  }, { 5, true  }, { 7, true  }, { 0, true } };
+
+        const auto& prog = minor ? (style == Style::a ? minorA : minorB)
+                                 : (style == Style::a ? majorA : majorB);
+
+        const auto chordLength = (int) (chordSeconds * sampleRate);
+        const auto numSamples = buffer.getNumSamples();
+        auto* out = buffer.getWritePointer (0);
+
+        for (int index = 0; index * chordLength < numSamples; ++index)
+        {
+            const auto& chord = prog[(size_t) index % prog.size()];
+            const auto start = index * chordLength;
+            const auto rootPc = (tonicPitchClass + chord.root) % 12;
+
+            // Bass: octave 2 (MIDI 36..47)
+            addTone (out, numSamples, sampleRate, start, chordLength, midiToHz (36 + rootPc, a4), gain * 1.6f);
+
+            // Triad: root position from octave 4 (MIDI 60..71)
+            const auto root = 60 + rootPc;
+            for (auto interval : { 0, chord.minorTriad ? 3 : 4, 7 })
+                addTone (out, numSamples, sampleRate, start, chordLength, midiToHz (root + interval, a4), gain);
+        }
+    }
+
+    inline juce::AudioBuffer<float> makeTrack (double sampleRate, double seconds, double bpm,
+                                               int tonicPitchClass = -1, bool minor = false,
+                                               double a4 = 440.0, Style style = Style::a)
+    {
+        juce::AudioBuffer<float> buffer (1, (int) (seconds * sampleRate));
+        buffer.clear();
+
+        if (bpm > 0.0)
+            addDrumLoop (buffer, sampleRate, bpm);
+
+        if (tonicPitchClass >= 0)
+            addProgression (buffer, sampleRate, tonicPitchClass, minor, 2.0, a4, 0.12f, style);
+
+        // Light noise floor, like a real mix.
+        juce::Random random (42);
+        auto* out = buffer.getWritePointer (0);
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            out[i] += 0.003f * (random.nextFloat() * 2.0f - 1.0f);
+
+        return buffer;
+    }
+}

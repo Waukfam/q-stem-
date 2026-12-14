@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.0.1 LANGUAGES C CXX)
+project(QStem VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,6 +21,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Build both Debug and Release with the static MSVC runtime so the installer
 # doesn't depend on a separate Visual C++ redistributable being installed.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Static libraries (TagLib) get linked into the plugin, which is a shared
+# library, so they must be position-independent (matters on Linux/macOS).
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # -----------------------------------------------------------------------------
 #  JUCE
@@ -40,6 +44,54 @@ else()
         GIT_SHALLOW    TRUE)
     FetchContent_MakeAvailable(JUCE)
 endif()
+
+# -----------------------------------------------------------------------------
+#  TagLib: reads and writes BPM/key tags (ID3v2 in MP3/WAV/AIFF, Vorbis comments
+#  in FLAC). Dual-licensed LGPL/MPL; we use it under the MPL, which allows
+#  static linking. Built as a small static library with only the formats we use.
+# -----------------------------------------------------------------------------
+set(QSTEM_TAGLIB_VERSION "v2.3.2")
+set(QSTEM_TAGLIB_DIR "" CACHE PATH "Optional local TagLib checkout (skips download)")
+
+set(BUILD_SHARED_LIBS     OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTING         OFF CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES        OFF CACHE BOOL "" FORCE)
+set(BUILD_BINDINGS        OFF CACHE BOOL "" FORCE)
+set(ENABLE_STATIC_RUNTIME ON  CACHE BOOL "" FORCE)   # match our static MSVC runtime
+foreach(unused_format WITH_ZLIB WITH_APE WITH_ASF WITH_DSF WITH_MATROSKA WITH_MOD
+                      WITH_MP4 WITH_SHORTEN WITH_TRUEAUDIO)
+    set(${unused_format} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(WITH_RIFF   ON CACHE BOOL "" FORCE)   # WAV + AIFF
+set(WITH_VORBIS ON CACHE BOOL "" FORCE)   # FLAC (TagLib groups it with Ogg)
+
+if(QSTEM_TAGLIB_DIR)
+    add_subdirectory("${QSTEM_TAGLIB_DIR}" "${CMAKE_BINARY_DIR}/taglib" EXCLUDE_FROM_ALL)
+    set(taglib_SOURCE_DIR "${QSTEM_TAGLIB_DIR}")
+else()
+    include(FetchContent)
+    FetchContent_Declare(taglib
+        GIT_REPOSITORY https://github.com/taglib/taglib.git
+        GIT_TAG        ${QSTEM_TAGLIB_VERSION}
+        GIT_SHALLOW    TRUE
+        GIT_SUBMODULES "3rdparty/utfcpp")
+    FetchContent_MakeAvailable(taglib)
+endif()
+
+# TagLib only publishes include paths for installed builds; add the source
+# folders our code includes from.
+set(QSTEM_TAGLIB_INCLUDE_DIRS
+    "${taglib_SOURCE_DIR}/taglib"
+    "${taglib_SOURCE_DIR}/taglib/toolkit"
+    "${taglib_SOURCE_DIR}/taglib/mpeg"
+    "${taglib_SOURCE_DIR}/taglib/mpeg/id3v1"
+    "${taglib_SOURCE_DIR}/taglib/mpeg/id3v2"
+    "${taglib_SOURCE_DIR}/taglib/mpeg/id3v2/frames"
+    "${taglib_SOURCE_DIR}/taglib/flac"
+    "${taglib_SOURCE_DIR}/taglib/ogg"
+    "${taglib_SOURCE_DIR}/taglib/riff"
+    "${taglib_SOURCE_DIR}/taglib/riff/wav"
+    "${taglib_SOURCE_DIR}/taglib/riff/aiff")
 
 # Optional build identifier (CI passes the git commit) shown in the UI so a
 # bug report always says exactly which build it came from.
@@ -65,26 +117,90 @@ juce_add_plugin(QStem
     NEEDS_WEB_BROWSER           FALSE
     NEEDS_CURL                  FALSE)
 
+# Analysis code is shared by the plugin and the unit tests.
+set(QSTEM_ANALYSIS_SOURCES
+    Source/Analysis/MusicalKey.cpp
+    Source/Analysis/TempoDetector.cpp
+    Source/Analysis/KeyDetector.cpp
+    Source/Analysis/TrackAnalyzer.cpp)
+
+# File loading + tag reading/writing + batch comparison, shared by the plugin and the tests.
+set(QSTEM_IO_SOURCES
+    Source/IO/AudioFileLoader.cpp
+    Source/IO/TagIO.cpp
+    Source/Engine/BatchCompare.cpp)
+
 target_sources(QStem
     PRIVATE
+        ${QSTEM_ANALYSIS_SOURCES}
+        ${QSTEM_IO_SOURCES}
+        Source/Engine/TrackSession.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
-        Source/UI/LevelMeter.cpp)
+        Source/UI/QStemLookAndFeel.cpp
+        Source/UI/LevelMeter.cpp
+        Source/UI/WaveformView.cpp
+        Source/UI/AnalysisCards.cpp)
 
 target_include_directories(QStem PRIVATE Source)
+target_include_directories(QStem SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS})
 
 target_compile_definitions(QStem
     PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_USE_MP3AUDIOFORMAT=1
         QSTEM_BUILD_ID="${QSTEM_BUILD_ID}")
 
 target_link_libraries(QStem
     PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
+        tag
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+# -----------------------------------------------------------------------------
+#  Unit tests (analysis engine). Run with:  ctest --test-dir build -C Release
+# -----------------------------------------------------------------------------
+option(QSTEM_BUILD_TESTS "Build the unit tests" ON)
+
+if(QSTEM_BUILD_TESTS)
+    enable_testing()
+
+    juce_add_console_app(QStemTests PRODUCT_NAME "QStemTests")
+
+    target_sources(QStemTests
+        PRIVATE
+            ${QSTEM_ANALYSIS_SOURCES}
+            ${QSTEM_IO_SOURCES}
+            Tests/AnalysisTests.cpp
+            Tests/FileTests.cpp)
+
+    target_include_directories(QStemTests PRIVATE Source Tests)
+    target_include_directories(QStemTests SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS})
+
+    target_compile_definitions(QStemTests
+        PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_USE_MP3AUDIOFORMAT=1
+            QSTEM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Tests/data")
+
+    target_link_libraries(QStemTests
+        PRIVATE
+            juce::juce_core
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_events
+            juce::juce_dsp
+            tag
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+
+    add_test(NAME AnalysisTests COMMAND QStemTests)
+endif()

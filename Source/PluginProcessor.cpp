@@ -35,6 +35,13 @@ void QStemProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     for (auto& peak : peakLevels)
         peak.store (0.0f);
+
+    session.prepareToPlay (sampleRate, samplesPerBlock);
+}
+
+void QStemProcessor::releaseResources()
+{
+    session.releaseResources();
 }
 
 bool QStemProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -61,7 +68,10 @@ void QStemProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     for (auto ch = numInputs; ch < numOutputs; ++ch)
         buffer.clear (ch, 0, numSamples);
 
-    // Pass-through: the audio is left untouched. We only measure it.
+    // While the loaded track is previewing it replaces the incoming audio;
+    // otherwise audio passes through untouched.
+    session.renderPreview (buffer);
+
     const auto channelsToMeter = juce::jmin (numInputs, maxMeterChannels);
 
     for (auto ch = 0; ch < channelsToMeter; ++ch)
@@ -89,10 +99,10 @@ juce::AudioProcessorEditor* QStemProcessor::createEditor()
 //==============================================================================
 void QStemProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    // Nothing user-adjustable yet, but we save a versioned state block now so
-    // projects saved with this build still open cleanly in later versions.
+    // Versioned, so projects saved with this build open cleanly in later ones.
     juce::ValueTree state { stateTreeType };
     state.setProperty (stateVersion, currentStateVersion, nullptr);
+    state.appendChild (session.saveState(), nullptr);
 
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
@@ -112,6 +122,8 @@ void QStemProcessor::setStateInformation (const void* data, int sizeInBytes)
             return;
 
         // Future versions will migrate older state here.
+        for (const auto& child : state)
+            session.restoreState (child);
     }
 }
 
