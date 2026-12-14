@@ -69,7 +69,8 @@ If any step fails, send a screenshot plus the step number.
 
 **How builds happen:** `.github/workflows/build.yml` runs on every push on a Windows runner:
 configure → build Release → verify outputs → build the installer → upload it to the run.
-Pushing a tag `vX.Y.Z` that matches the version in `CMakeLists.txt` also publishes a GitHub Release.
+A push to `main` whose version (in `CMakeLists.txt`) hasn't been released yet also publishes a
+GitHub Release `vX.Y.Z` with the installer attached.
 
 **Build locally on Windows** (Visual Studio 2022 or newer with "Desktop development with C++"):
 
@@ -95,8 +96,8 @@ installer/QStem.iss       Windows installer script
 .github/workflows/        Automated Windows build + release
 ```
 
-**Releasing a new version:** bump `project(QStem VERSION x.y.z)` in `CMakeLists.txt`, commit, then
-push a tag `vx.y.z`.
+**Releasing a new version:** bump `project(QStem VERSION x.y.z)` in `CMakeLists.txt` and merge to
+`main`. The workflow publishes `vx.y.z` automatically.
 
 **Licensing note:** JUCE is dual-licensed (AGPLv3 or the JUCE commercial licence). Fine for personal
 and private use. Before any public or paid release, review the JUCE licence, the separation-model
