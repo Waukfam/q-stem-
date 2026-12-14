@@ -1,0 +1,16 @@
+# Build output
+build/
+build-*/
+dist/
+out/
+
+# IDEs
+.vs/
+.vscode/
+.idea/
+*.user
+CMakeUserPresets.json
+
+# OS
+.DS_Store
+Thumbs.db
