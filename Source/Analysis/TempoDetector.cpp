@@ -228,6 +228,32 @@ TempoDetector::Result TempoDetector::analyse (const float* mono, int numSamples,
     if (bestWeighted <= 0.0)
         return result;   // no periodicity at all
 
+    // Top local maxima of the weighted score, at least 4 % apart (diagnostics).
+    {
+        std::vector<TempoDetector::Candidate> peaks;
+        for (size_t i = 1; i + 1 < rawScores.size(); ++i)
+        {
+            const auto bpm = minBpm + (double) i * coarseStepBpm;
+            const auto w  = rawScores[i]     * tempoPrior (bpm);
+            const auto wl = rawScores[i - 1] * tempoPrior (bpm - coarseStepBpm);
+            const auto wr = rawScores[i + 1] * tempoPrior (bpm + coarseStepBpm);
+            if (w > 0.0 && w >= wl && w >= wr)
+                peaks.push_back ({ bpm, w });
+        }
+
+        std::sort (peaks.begin(), peaks.end(), [] (const auto& a, const auto& b) { return a.score > b.score; });
+
+        for (const auto& p : peaks)
+        {
+            const auto tooClose = std::any_of (result.candidates.begin(), result.candidates.end(),
+                                               [&p] (const auto& c) { return std::abs (c.bpm - p.bpm) < 0.04 * p.bpm; });
+            if (! tooClose)
+                result.candidates.push_back ({ std::round (p.bpm * 10.0) / 10.0, p.score });
+            if (result.candidates.size() >= 4)
+                break;
+        }
+    }
+
     // ---- Half/double-time decision -----------------------------------------
     // The full-band comb can't tell a 140 BPM groove with claps on 2 and 4 from
     // a 70 BPM one (every 70 BPM peak is also a 140 BPM peak). The kick decides:

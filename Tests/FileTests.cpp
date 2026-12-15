@@ -231,6 +231,37 @@ public:
             expectGreaterThan (audio.stereo.getMagnitude (0, 0, audio.stereo.getNumSamples()), 0.2f);
         }
 
+        beginTest ("MP3 length is the real length, not JUCE's file-size estimate");
+        {
+            const auto fixture = juce::File (QSTEM_TEST_DATA_DIR).getChildFile ("tone-a440-3s.mp3");
+            juce::MemoryBlock bytes;
+            expect (fixture.loadFileAsData (bytes));
+
+            AudioFileLoader::LoadedAudio reference;
+            expect (AudioFileLoader::load (fixture, reference).wasOk());
+
+            // 300 KB of non-audio data at the end (like appended tags or
+            // artwork): the size-based estimate says ~40 s; the audio is 3 s.
+            juce::MemoryBlock padded (bytes);
+            juce::MemoryBlock junk (300 * 1024, true);
+            for (size_t i = 0; i < junk.getSize(); ++i)
+                static_cast<char*> (junk.getData())[i] = (char) ('A' + (i % 23));
+            padded.append (junk.getData(), junk.getSize());
+
+            const auto file = tempDir.getChildFile ("trailing-junk.mp3");
+            expect (file.replaceWithData (padded.getData(), padded.getSize()));
+
+            AudioFileLoader::LoadedAudio audio;
+            const auto result = AudioFileLoader::load (file, audio);
+            logMessage ("  with trailing data: " + juce::String (audio.lengthSeconds(), 3) + " s (reference "
+                        + juce::String (reference.lengthSeconds(), 3) + " s), truncated flag "
+                        + juce::String (audio.truncated ? "on" : "off"));
+            expect (result.wasOk(), result.getErrorMessage());
+            expect (! audio.truncated, "an MP3 with trailing data isn't damaged");
+            expectEquals (audio.skippedSeconds, 0.0);
+            expectWithinAbsoluteError (audio.lengthSeconds(), reference.lengthSeconds(), 0.05);
+        }
+
         beginTest ("Mixed In Key style comment is understood");
         {
             const auto file = tempDir.getChildFile ("comment.wav");

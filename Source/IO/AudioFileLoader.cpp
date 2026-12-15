@@ -54,55 +54,75 @@ namespace
         return formats;
     }
 
-    /** Decodes everything a reader can give, working around damage. */
+    /** Index one past the last non-zero sample in the first 'count' samples. */
+    int endOfSignal (const juce::AudioBuffer<float>& buffer, int count)
+    {
+        for (int i = count; --i >= 0;)
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                if (! juce::exactlyEqual (buffer.getSample (ch, i), 0.0f))
+                    return i + 1;
+        return 0;
+    }
+
+    /** Decodes everything a reader can give, working around damage.
+
+        JUCE's MP3 reader only estimates the length (from the file size, which
+        artwork and other tags inflate, and from the first frame, which VBR
+        files make unreliable). For those we ignore the estimate and decode
+        until the stream really ends, so the end of a track is never cut off
+        and nothing is reported as damaged when it isn't. */
     juce::Result decode (juce::AudioFormatReader& reader, const juce::File& file,
                          AudioFileLoader::LoadedAudio& result, const std::function<bool()>& shouldAbort)
     {
         const auto sampleRate   = reader.sampleRate;
         const auto numChannels  = (int) reader.numChannels;
-        const auto totalSamples = reader.lengthInSamples;
+        const auto declared     = reader.lengthInSamples;
+        const auto lengthIsEstimate = reader.getFormatName() == "MP3 file";
 
         if (sampleRate < 8000.0 || sampleRate > 384000.0 || numChannels < 1)
             return juce::Result::fail ("\"" + file.getFileName() + "\" has an unsupported audio format.");
 
-        if (totalSamples <= 0)
+        if (declared <= 0)
             return juce::Result::fail ("\"" + file.getFileName() + "\" contains no audio.");
 
-        if ((double) totalSamples / sampleRate > AudioFileLoader::maxSeconds)
-            return juce::Result::fail ("\"" + file.getFileName() + "\" is longer than "
-                                       + juce::String ((int) (AudioFileLoader::maxSeconds / 60.0))
-                                       + " minutes. Q Stem works on tracks up to that length.");
+        const auto maxSamples = (juce::int64) (AudioFileLoader::maxSeconds * sampleRate);
+        const auto tooLong = juce::Result::fail ("\"" + file.getFileName() + "\" is longer than "
+                                                 + juce::String ((int) (AudioFileLoader::maxSeconds / 60.0))
+                                                 + " minutes. Q Stem works on tracks up to that length.");
 
-        auto length = (int) totalSamples;
+        if (! lengthIsEstimate && declared > maxSamples)
+            return tooLong;
 
-        juce::AudioBuffer<float> stereo;
-        stereo.setSize (2, length, false, false, false);
-        stereo.clear();
+        // How far we're prepared to read. For an estimate, allow it to be well short.
+        auto limit = lengthIsEstimate ? juce::jmin (maxSamples + 1, declared + declared / 2 + (juce::int64) (60.0 * sampleRate))
+                                      : declared;
+        if (lengthIsEstimate)
+            reader.lengthInSamples = limit;   // lets read() go past the estimate
 
-        // Decode in ~1 second chunks so cancellation is responsive.
+        // Decode in ~1 second chunks so cancellation is responsive. The output
+        // grows as needed, starting at the declared length.
         const auto chunk = juce::jmax (4096, (int) sampleRate);
-        const auto numChunks = (length + chunk - 1) / chunk;
+        juce::AudioBuffer<float> stereo (2, (int) juce::jmin (limit, declared + (juce::int64) chunk));
+        stereo.clear();
         juce::AudioBuffer<float> temp (numChannels, chunk);
 
         // Up to 3 s, or 2 % of the track, may be unreadable before we give up.
+        const auto numChunks = (int) ((declared + chunk - 1) / chunk);
         const auto maxBadChunks = juce::jmax (3, numChunks / 50);
-        auto badChunks = 0;
-        auto consecutiveBad = 0;
-        auto lastGoodEnd = 0;
-        auto runStartEnd = 0;
-        auto truncated = false;
+        auto badChunks = 0, consecutiveBad = 0, lastGoodEnd = 0, runStartEnd = 0;
 
-        for (int pos = 0; pos < length; pos += chunk)
+        for (juce::int64 pos64 = 0; pos64 < limit; pos64 += chunk)
         {
             if (shouldAbort && shouldAbort())
                 return juce::Result::fail ("Cancelled");
 
-            const auto count = juce::jmin (chunk, length - pos);
+            const auto pos = (int) pos64;
+            const auto count = (int) juce::jmin ((juce::int64) chunk, limit - pos64);
             temp.clear();
 
             // On failure the reader still delivers whatever it decoded before
             // the problem (the rest of the chunk is zeroed), so keep it.
-            const auto ok = reader.read (&temp, 0, count, (juce::int64) pos, true, true);
+            const auto ok = reader.read (&temp, 0, count, pos64, true, true);
 
             if (ok)
             {
@@ -112,16 +132,21 @@ namespace
             else
             {
                 if (consecutiveBad == 0)
-                    runStartEnd = pos + count;   // end of the first chunk of this bad run
+                    runStartEnd = pos + endOfSignal (temp, count);   // where the audio actually stopped
 
                 ++badChunks;
                 ++consecutiveBad;
 
-                if (badChunks > maxBadChunks)
+                // Estimated length: a few unreadable seconds in a row is simply
+                // the end of the stream.
+                if (lengthIsEstimate && consecutiveBad >= 3)
+                    break;
+
+                if (! lengthIsEstimate && badChunks > maxBadChunks)
                 {
                     // Unreadable all the way from here on means the file was cut
                     // short (e.g. an interrupted download): keep what came before.
-                    const auto allBadAtEnd = consecutiveBad == badChunks || lastGoodEnd > length / 2;
+                    const auto allBadAtEnd = consecutiveBad == badChunks || lastGoodEnd > (int) (declared / 2);
 
                     if (allBadAtEnd && lastGoodEnd > (int) (2.0 * sampleRate))
                         break;
@@ -130,6 +155,10 @@ namespace
                                                + "\" stopped reading part-way through. It may be damaged.");
                 }
             }
+
+            if (pos + count > stereo.getNumSamples())
+                stereo.setSize (2, (int) juce::jmin (limit, (juce::int64) (pos + count) + (juce::int64) (30.0 * sampleRate)),
+                                true, true, false);
 
             if (numChannels == 1)
             {
@@ -154,19 +183,29 @@ namespace
             }
         }
 
-        // A trailing unreadable run is the file ending early: cut it off,
-        // keeping the partial chunk where decoding stopped.
+        auto length = (int) juce::jmin ((juce::int64) stereo.getNumSamples(), limit);
+        auto truncated = false;
+
+        // A trailing unreadable run is where the audio ends. For a file whose
+        // header gave an exact length, that means it was cut short.
         if (consecutiveBad > 0)
         {
-            truncated = true;
             badChunks -= consecutiveBad;
             length = juce::jmin (length, runStartEnd);
+            truncated = ! lengthIsEstimate;
         }
+        else if (lengthIsEstimate)
+        {
+            length = lastGoodEnd;
+        }
+
+        if (lengthIsEstimate && length > maxSamples)
+            return tooLong;
 
         if (length <= 0)
             return juce::Result::fail ("\"" + file.getFileName() + "\" couldn't be read. It may be damaged.");
 
-        stereo.setSize (2, length, true, false, true);
+        stereo.setSize (2, length, true, false, false);   // trim, releasing the spare memory
 
         result.stereo = std::move (stereo);
         result.sampleRate = sampleRate;

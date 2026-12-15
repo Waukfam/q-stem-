@@ -2,6 +2,7 @@
 
 #include <juce_core/juce_core.h>
 #include <functional>
+#include <vector>
 
 /**
     Whole-track tempo (BPM) estimation, tuned for music with a steady tempo
@@ -22,11 +23,20 @@
 */
 namespace TempoDetector
 {
+    struct Candidate
+    {
+        double bpm = 0.0;
+        double score = 0.0;          // comb score x tempo prior
+    };
+
     struct Result
     {
         bool   valid = false;
         double bpm = 0.0;
         float  confidence = 0.0f;    // 0..1, how clearly the winner stood out
+
+        /** The strongest competing tempos (best first), for diagnostics. */
+        std::vector<Candidate> candidates;
     };
 
     /** Shortest audio we'll attempt (seconds). */

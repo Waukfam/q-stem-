@@ -131,8 +131,12 @@ BatchCompare::Summary BatchCompare::summarise (const std::vector<Row>& rows)
 juce::String BatchCompare::toCsv (const std::vector<Row>& rows)
 {
     juce::StringArray lines;
+    // The first 14 columns are for reading; the rest is raw analysis data
+    // (tempo candidates, tuning, 12-note chroma) used to tune the detectors.
     lines.add ("File,Folder,Status,Q Stem BPM,Tag BPM,BPM agreement,Q Stem key,Q Stem Camelot,"
-               "Key confidence,Tag key (as written),Tag key,Key relation,Temperley key,Temperley relation");
+               "Key confidence,Tag key (as written),Tag key,Key relation,Temperley key,Temperley relation,"
+               "Tempo candidates,Tuning (cents),"
+               "Chroma C,Chroma Db,Chroma D,Chroma Eb,Chroma E,Chroma F,Chroma F#,Chroma G,Chroma Ab,Chroma A,Chroma Bb,Chroma B");
 
     for (const auto& row : rows)
     {
@@ -158,6 +162,10 @@ juce::String BatchCompare::toCsv (const std::vector<Row>& rows)
         f.add (csvField (row.keyValid && row.tags.key ? toString (compareKeys (row.key, *row.tags.key)) : juce::String()));
         f.add (csvField (row.keyValid ? row.alternativeKey.standardName() : juce::String()));
         f.add (csvField (row.keyValid && row.tags.key ? toString (compareKeys (row.alternativeKey, *row.tags.key)) : juce::String()));
+        f.add (csvField (row.tempoCandidates));
+        f.add (csvField (row.analysed ? juce::String (row.tuningCents, 1) : juce::String()));
+        for (auto c : row.chroma)
+            f.add (row.analysed ? juce::String (c, 4) : juce::String());
         lines.add (f.joinIntoString (","));
     }
 
@@ -265,6 +273,13 @@ void BatchCompare::start (const juce::File& folder, bool recursive)
                 row.key = result.key.key;
                 row.alternativeKey = result.key.alternativeKey;
                 row.keyConfidence = result.key.confidence;
+                row.chroma = result.key.chroma;
+                row.tuningCents = result.key.tuningCents;
+
+                juce::StringArray candidates;
+                for (const auto& c : result.tempo.candidates)
+                    candidates.add (juce::String (c.bpm, 1) + " (" + juce::String (c.score, 3) + ")");
+                row.tempoCandidates = candidates.joinIntoString ("; ");
             }
 
             rows->push_back (std::move (row));
