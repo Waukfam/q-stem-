@@ -14,6 +14,13 @@ namespace
     // Temperley (2005, Kostka-Payne corpus).
     constexpr std::array<double, 12> temperleyMajor { 0.748, 0.060, 0.488, 0.082, 0.670, 0.460, 0.096, 0.715, 0.104, 0.366, 0.057, 0.400 };
     constexpr std::array<double, 12> temperleyMinor { 0.712, 0.084, 0.474, 0.618, 0.049, 0.460, 0.105, 0.747, 0.404, 0.067, 0.133, 0.330 };
+    // Fitted to Darel's library (v0.1.3): the average chroma (each value
+    // square-rooted) of 1,687 tracks, rotated to their tagged tonic, split by
+    // mode (1,618 minor, 69 major). Used with a minor bias of 0.15 they matched
+    // the library's tags on 60.7% of tracks in 5-fold cross-validation, against
+    // 45.4% for Krumhansl-Kessler (see Tests/KeyTemplateParity.cpp).
+    constexpr std::array<double, 12> libraryMajor { 0.1275, 0.0646, 0.0863, 0.0626, 0.0949, 0.0863, 0.0661, 0.1076, 0.0694, 0.0951, 0.0622, 0.0773 };
+    constexpr std::array<double, 12> libraryMinor { 0.1119, 0.0729, 0.0849, 0.0952, 0.0731, 0.0873, 0.0713, 0.1005, 0.0789, 0.0687, 0.0827, 0.0727 };
     // Krumhansl & Kessler (1982) probe-tone ratings.
     constexpr std::array<double, 12> krumhanslMajor { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
     constexpr std::array<double, 12> krumhanslMinor { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
@@ -94,10 +101,18 @@ namespace
         double bestScore = -2.0, secondScore = -2.0;
     };
 
-    Ranked rankKeys (const std::array<float, 12>& chroma, KeyDetector::Profile profile)
+    Ranked rankKeys (const std::array<float, 12>& rawChroma, KeyDetector::Profile profile,
+                     double minorBias, double chromaPower)
     {
-        const auto& major = profile == KeyDetector::Profile::temperley ? temperleyMajor : krumhanslMajor;
-        const auto& minor = profile == KeyDetector::Profile::temperley ? temperleyMinor : krumhanslMinor;
+        const auto* major = &krumhanslMajor;
+        const auto* minor = &krumhanslMinor;
+        if (profile == KeyDetector::Profile::temperley) { major = &temperleyMajor; minor = &temperleyMinor; }
+        if (profile == KeyDetector::Profile::library)   { major = &libraryMajor;   minor = &libraryMinor; }
+
+        // Compress the chroma the same way the library templates were built.
+        std::array<float, 12> chroma {};
+        for (size_t i = 0; i < 12; ++i)
+            chroma[i] = (float) std::pow (juce::jmax (0.0f, rawChroma[i]), chromaPower);
 
         Ranked r;
         auto consider = [&r] (MusicalKey key, double score)
@@ -115,22 +130,16 @@ namespace
 
         for (int tonic = 0; tonic < 12; ++tonic)
         {
-            consider (MusicalKey (tonic, MusicalKey::Mode::major), pearson (chroma, tonic, major));
-            consider (MusicalKey (tonic, MusicalKey::Mode::minor), pearson (chroma, tonic, minor));
+            consider (MusicalKey (tonic, MusicalKey::Mode::major), pearson (chroma, tonic, *major));
+            consider (MusicalKey (tonic, MusicalKey::Mode::minor), pearson (chroma, tonic, *minor) + minorBias);
         }
 
         return r;
     }
-
-    KeyDetector::Profile otherProfile (KeyDetector::Profile p)
-    {
-        return p == KeyDetector::Profile::temperley ? KeyDetector::Profile::krumhansl
-                                                    : KeyDetector::Profile::temperley;
-    }
 }
 
 //==============================================================================
-KeyDetector::Result KeyDetector::classifyChroma (const std::array<float, 12>& chroma, Profile profile)
+KeyDetector::Result KeyDetector::classifyChroma (const std::array<float, 12>& chroma, const Settings& settings)
 {
     Result result;
     result.chroma = chroma;
@@ -142,12 +151,20 @@ KeyDetector::Result KeyDetector::classifyChroma (const std::array<float, 12>& ch
     if (total <= 0.0f)
         return result;   // no tonal content
 
-    const auto ranked = rankKeys (chroma, profile);
+    const auto ranked = rankKeys (chroma, settings.profile, settings.minorBias, settings.chromaPower);
 
     result.key         = ranked.best;
     result.correlation = (float) ranked.bestScore;
-    result.confidence  = (float) juce::jlimit (0.0, 1.0, (ranked.bestScore - ranked.secondScore) * 5.0);
-    result.alternativeKey = rankKeys (chroma, otherProfile (profile)).best;
+
+    // Margin over the runner-up. On Darel's library: margin >= 0.12 was right
+    // 77% of the time, 0.05-0.12 about 60%, below 0.05 about 40%.
+    result.confidence  = (float) juce::jlimit (0.0, 1.0, (ranked.bestScore - ranked.secondScore) / confidenceFullMargin);
+
+    // For comparison in reports: the previous method (Krumhansl, no bias),
+    // or Temperley if Krumhansl is already the main one.
+    const auto alternative = settings.profile == Profile::krumhansl ? Profile::temperley : Profile::krumhansl;
+    result.alternativeKey = rankKeys (chroma, alternative, 0.0, 1.0).best;
+
     result.valid = ranked.bestScore > 0.0;
     return result;
 }
@@ -385,7 +402,7 @@ KeyDetector::Result KeyDetector::analyse (const float* mono, int numSamples, dou
         c /= maxValue;
 
     // ---- 4. Match against key templates -------------------------------------
-    auto result = classifyChroma (chroma, settings.profile);
+    auto result = classifyChroma (chroma, settings);
     result.tuningCents = tuningSemitones * 100.0;
     return result;
 }

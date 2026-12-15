@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 1, analyzer (v0.1.2).**
+> **Current stage: Milestone 1, analyzer (v0.1.3).**
 > Load a track, see its waveform, get its **BPM** and **key** (standard and Camelot), preview it, and
 > write BPM/key into the file's tags. Stem separation arrives in Milestone 2.
 
@@ -29,8 +29,9 @@ To remove it, use **Windows Settings → Apps → Q Stem → Uninstall**.
 Analysis takes a few seconds and runs in the background, so your DAW keeps playing smoothly.
 
 **BPM.** Shown as a whole number when the track sits on one (almost all electronic music does).
-If it reads half or double what you feel (common with drum & bass, trap and half-time grooves),
-click **½×** or **2×**. Whatever you choose is what gets written to the file.
+Tempos of 160 BPM and up are shown at half speed, so drum & bass reads **87**, not 174. If a track
+reads half or double what you want, click **½×** or **2×** (2× turns 87 into 174). Whatever you
+choose is what gets written to the file.
 
 **Key.** Shown in standard notation (e.g. *A minor*) with its **Camelot** code (e.g. **8A**) on a
 coloured badge. Neighbouring numbers on the Camelot wheel mix well together and get neighbouring
@@ -55,14 +56,12 @@ artwork, cue points and everything else are left alone. rekordbox and Serato rea
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.1.2
+## Test checklist for v0.1.3
 
-1. **Install** v0.1.2 over the old version.
-2. Load a few MP3s that showed *"file ends early"* in the last report. That note should be gone,
-   and the waveform should run to the very end of the track.
-3. **Accuracy data:** run **Compare folder...** on the same *House* folder again and send the CSV.
-   The report now includes extra columns (tempo candidates, tuning and the 12-note pitch profile)
-   that let the key and BPM detection be tuned against your whole library at once.
+1. **Install** v0.1.3 over the old version.
+2. Load a few drum & bass tracks: they should read around **87** (2× gives 174).
+3. Optional: run **Compare folder...** on the House folder once more. Expected: key matches about
+   60% (was 45%), BPM about 90% (was 78%).
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 
@@ -130,11 +129,13 @@ installer/QStem.iss         Windows installer script
 - *BPM*: tested on synthetic grooves from 90 to 174 BPM at 44.1 and 48 kHz. It assumes a steady
   tempo. Tracks with tempo changes get the dominant tempo.
 - *Key*: whitened semitone spectrum with overtone removal and kick-range exclusion, matched
-  against Krumhansl–Kessler templates (good with the natural-minor progressions common in house).
-  The first real-library report (v0.1.0) matched Mixed In Key on only 1 of 18 tracks, mostly
-  calling minor tracks major and getting pulled towards the kick drum's pitch. v0.1.1 fixes both
-  causes; on synthetic tech-house it went from 35/108 to 97/108. `QStemTests --sweep` compares
-  settings side by side for further tuning.
+  against key templates **fitted to Darel's own library** (1,687 tagged tracks, 97% minor) with a
+  bias towards minor keys. In 5-fold cross-validation: 60.7% exact matches with the tags (MIREX
+  score 0.705), up from 45.4% (0.563) with textbook Krumhansl templates. Re-tune any time with
+  `tools/tune_key_templates.py` on a fresh Compare report (it includes each track's chroma).
+- *BPM*: tested on synthetic grooves from 90 to 174 BPM. 160+ BPM is reported at half speed. A
+  2:3 check fixes drum & bass reading as ~116: validated on the same library, where it fixed 80
+  tracks and made none worse. BPM agreement with the tags rises from 78% to about 90%.
 - Synthetic tests only prove the code is correct. Real-world accuracy comes from **Compare folder**.
 
 **Releasing a new version:** bump `project(QStem VERSION x.y.z)` in `CMakeLists.txt` and merge to

@@ -98,14 +98,17 @@ public:
                                 + " BPM -> " + juce::String (result.bpm, 2)
                                 + "  (confidence " + juce::String (result.confidence, 2) + ")");
 
+                    // 160+ BPM is reported at half speed (drum & bass reads 87, not 174).
+                    const auto expected = bpm >= TempoDetector::halfTimeFrom ? bpm / 2.0 : bpm;
+
                     expect (result.valid);
-                    expectWithinAbsoluteError (result.bpm, bpm, 0.11,
+                    expectWithinAbsoluteError (result.bpm, expected, 0.11,
                                                "tempo " + juce::String (bpm) + " at " + juce::String (sampleRate));
                 }
             }
         }
 
-        beginTest ("Drum & bass reads as 174 or 87, never 116");
+        beginTest ("Drum & bass reads at half speed (87), never 116");
         {
             for (auto bpm : { 172.0, 174.0, 175.0 })
                 for (int variant = 0; variant < 5; ++variant)
@@ -117,9 +120,10 @@ public:
 
                     const auto full = std::abs (result.bpm - bpm) <= 0.6;
                     const auto half = std::abs (result.bpm - bpm / 2.0) <= 0.6;
-                    // 174 and 87 are both accepted conventions (DJ software differs,
-                    // and the 1/2x - 2x buttons switch); 116 (2/3) is just wrong.
-                    expect (full || half, "DnB at " + juce::String (bpm) + " read as " + juce::String (result.bpm));
+                    // Q Stem reports drum & bass at half speed (87), Darel's convention.
+                    expect (half, "DnB at " + juce::String (bpm) + " should read " + juce::String (bpm / 2.0)
+                                  + ", got " + juce::String (result.bpm));
+                    juce::ignoreUnused (full);
                 }
         }
 

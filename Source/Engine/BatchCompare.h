@@ -29,7 +29,7 @@ public:
         double       bpm = 0.0;           // 0 = not detected
         bool         keyValid = false;
         MusicalKey   key;
-        MusicalKey   alternativeKey;      // Temperley profile, for comparison
+        MusicalKey   alternativeKey;      // previous method (Krumhansl), for comparison
         float        keyConfidence = 0.0f;
         TagIO::Tags  tags;
 
@@ -49,7 +49,7 @@ public:
         // Key, counted over tracks that have a readable key tag.
         int withKeyTag = 0;
         int same = 0, fifth = 0, relative = 0, parallel = 0, other = 0;
-        int alternativeSame = 0;   // how often the Temperley profile would have matched
+        int alternativeSame = 0;   // how often the previous method would have matched
 
         // BPM, counted over tracks that have a BPM tag.
         int withBpmTag = 0, bpmMatch = 0, bpmHalfDouble = 0;

@@ -134,7 +134,7 @@ juce::String BatchCompare::toCsv (const std::vector<Row>& rows)
     // The first 14 columns are for reading; the rest is raw analysis data
     // (tempo candidates, tuning, 12-note chroma) used to tune the detectors.
     lines.add ("File,Folder,Status,Q Stem BPM,Tag BPM,BPM agreement,Q Stem key,Q Stem Camelot,"
-               "Key confidence,Tag key (as written),Tag key,Key relation,Temperley key,Temperley relation,"
+               "Key confidence,Tag key (as written),Tag key,Key relation,Previous method key,Previous method relation,"
                "Tempo candidates,Tuning (cents),"
                "Chroma C,Chroma Db,Chroma D,Chroma Eb,Chroma E,Chroma F,Chroma F#,Chroma G,Chroma Ab,Chroma A,Chroma Bb,Chroma B");
 
