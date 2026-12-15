@@ -3,6 +3,7 @@
 #include <juce_events/juce_events.h>
 #include "Analysis/MusicalKey.h"
 #include "IO/TagIO.h"
+#include <array>
 #include <vector>
 
 /**
@@ -31,6 +32,11 @@ public:
         MusicalKey   alternativeKey;      // Temperley profile, for comparison
         float        keyConfidence = 0.0f;
         TagIO::Tags  tags;
+
+        // Raw analysis data, so detectors can be tuned offline from a report.
+        std::array<float, 12> chroma {};
+        double       tuningCents = 0.0;
+        juce::String tempoCandidates;     // e.g. "124.0 (0.81); 62.0 (0.52)"
     };
 
     enum class BpmAgreement { match, halfOrDouble, different, noTag };

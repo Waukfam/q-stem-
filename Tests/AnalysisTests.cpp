@@ -88,8 +88,8 @@ public:
         {
             for (auto sampleRate : { 44100.0, 48000.0 })
             {
-                for (auto bpm : { 90.0, 100.0, 110.0, 120.0, 122.0, 124.0, 125.0, 126.0, 128.0,
-                                  130.0, 140.0, 150.0, 160.0, 174.0 })
+                for (auto bpm : { 90.0, 100.0, 105.0, 110.0, 115.0, 116.0, 118.0, 120.0, 122.0, 124.0,
+                                  125.0, 126.0, 128.0, 130.0, 140.0, 150.0, 160.0, 174.0 })
                 {
                     const auto track = TestSignals::makeTrack (sampleRate, 45.0, bpm);
                     const auto result = TempoDetector::analyse (track.getReadPointer (0), track.getNumSamples(), sampleRate);
@@ -103,6 +103,24 @@ public:
                                                "tempo " + juce::String (bpm) + " at " + juce::String (sampleRate));
                 }
             }
+        }
+
+        beginTest ("Drum & bass reads as 174 or 87, never 116");
+        {
+            for (auto bpm : { 172.0, 174.0, 175.0 })
+                for (int variant = 0; variant < 5; ++variant)
+                {
+                    const auto track = TestSignals::makeDrumAndBass (44100.0, 45.0, bpm, variant);
+                    const auto result = TempoDetector::analyse (track.getReadPointer (0), track.getNumSamples(), 44100.0);
+                    logMessage ("  DnB " + juce::String (bpm, 0) + " variant " + juce::String (variant)
+                                + " -> " + juce::String (result.bpm, 1));
+
+                    const auto full = std::abs (result.bpm - bpm) <= 0.6;
+                    const auto half = std::abs (result.bpm - bpm / 2.0) <= 0.6;
+                    // 174 and 87 are both accepted conventions (DJ software differs,
+                    // and the 1/2x - 2x buttons switch); 116 (2/3) is just wrong.
+                    expect (full || half, "DnB at " + juce::String (bpm) + " read as " + juce::String (result.bpm));
+                }
         }
 
         beginTest ("Non-integer tempo is kept, not snapped");

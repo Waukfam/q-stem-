@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 1, analyzer (v0.1.1).**
+> **Current stage: Milestone 1, analyzer (v0.1.2).**
 > Load a track, see its waveform, get its **BPM** and **key** (standard and Camelot), preview it, and
 > write BPM/key into the file's tags. Stem separation arrives in Milestone 2.
 
@@ -41,7 +41,7 @@ interface (Space bar plays/pauses). In Studio Pro it plays through the track Q S
 that track's audio while it plays. Click or drag on the waveform to jump. The **Volume** slider sets
 the preview level (double-click it to reset to 0 dB). It's remembered with your project.
 
-**Damaged files.** A file that ends early (e.g. an interrupted download) loads up to where it ends,
+**Damaged files.** A WAV/AIFF/FLAC that ends early (e.g. an interrupted download) loads up to where it ends,
 and a short unreadable stretch plays as silence instead of failing the whole track. The line under
 the file name says when that happened.
 
@@ -55,14 +55,14 @@ artwork, cue points and everything else are left alone. rekordbox and Serato rea
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.1.1
+## Test checklist for v0.1.2
 
-1. **Install** v0.1.1 over the old version.
-2. **Volume:** load a track, press **Play**, move the **Volume** slider. Double-click it to reset.
-3. **The MP3s that failed before** (e.g. *Gene Farris & Green Velvet - LOL*, *La La Land*,
-   *Chance*): load each one. They should open now.
-4. **Accuracy:** run **Compare folder...** again on the same *Green* folder, then a bigger one
-   (100+ tracks) if you can, and send the CSV.
+1. **Install** v0.1.2 over the old version.
+2. Load a few MP3s that showed *"file ends early"* in the last report. That note should be gone,
+   and the waveform should run to the very end of the track.
+3. **Accuracy data:** run **Compare folder...** on the same *House* folder again and send the CSV.
+   The report now includes extra columns (tempo candidates, tuning and the 12-note pitch profile)
+   that let the key and BPM detection be tuned against your whole library at once.
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 

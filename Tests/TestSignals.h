@@ -276,6 +276,91 @@ namespace TestSignals
         return buffer;
     }
 
+    //==========================================================================
+    /** Drum & bass "two-step": kick on 1 and the "and" of 3, snare on 2 and 4,
+        hats on 8ths, plus a ghost kick on the "and" of 4 every other bar
+        (variant 1) or a rolling kick on beat 4 (variant 2). */
+    inline juce::AudioBuffer<float> makeDrumAndBass (double sampleRate, double seconds, double bpm, int variant = 0)
+    {
+        juce::AudioBuffer<float> buffer (1, (int) (seconds * sampleRate));
+        buffer.clear();
+        auto* out = buffer.getWritePointer (0);
+        const auto numSamples = buffer.getNumSamples();
+        const auto beat = 60.0 * sampleRate / bpm;
+        juce::Random random (2024);
+
+        auto kickAt = [&] (double beatPos, float gain)
+        {
+            const auto start = (int) std::llround (beatPos * beat);
+            double phase = 0.0;
+            for (int i = 0; i < (int) (0.2 * sampleRate) && start + i < numSamples; ++i)
+            {
+                const auto t = i / sampleRate;
+                phase += 2.0 * pi * (55.0 + 90.0 * std::exp (-t / 0.02)) / sampleRate;
+                out[start + i] += gain * (float) (std::sin (phase) * std::exp (-t / 0.07));
+            }
+        };
+
+        auto noiseAt = [&] (double beatPos, float gain, double decay, bool highPass)
+        {
+            const auto start = (int) std::llround (beatPos * beat);
+            float previous = 0.0f;
+            for (int i = 0; i < (int) (decay * 6.0 * sampleRate) && start + i < numSamples; ++i)
+            {
+                const auto noise = random.nextFloat() * 2.0f - 1.0f;
+                const auto v = highPass ? noise - previous : noise;
+                previous = noise;
+                out[start + i] += gain * v * (float) std::exp (-(i / sampleRate) / decay);
+            }
+        };
+
+        // Variant 4: the 2:3 trap. Heavy kick + bass accents every 1.5 beats
+        // (dotted quarters), only light hats on the beat: the strongest
+        // repetition is at 2/3 of the real tempo.
+        if (variant == 4)
+        {
+            for (int i = 0; i * 1.5 * beat < numSamples; ++i)
+            {
+                kickAt (i * 1.5, 0.9f);
+                const auto start = (int) std::llround (i * 1.5 * beat);
+                addSaw (out, numSamples, sampleRate, start, (int) (1.2 * beat), midiToHz (31), 0.5f, 600.0);
+            }
+            for (int i = 0; i * beat < numSamples; ++i)
+            {
+                noiseAt (i, 0.25f, 0.012, true);
+                if (i % 2 == 1)
+                    noiseAt (i, 0.3f, 0.05, false);   // light snare on 2 and 4
+            }
+            return buffer;
+        }
+
+        for (int bar = 0; bar * 4.0 * beat < numSamples; ++bar)
+        {
+            const auto b = bar * 4.0;
+            kickAt (b + 0.0, 0.9f);
+            kickAt (b + 2.5, 0.8f);
+            if (variant == 1 && bar % 2 == 1) kickAt (b + 3.5, 0.6f);
+            if (variant == 2)                 kickAt (b + 3.0, 0.5f);
+
+            // Variant 3: dotted-quarter reese bass stabs (0, 1.5, 3), common in
+            // DnB, which make a strong 1.5-beat pulse (174 x 2/3 = 116 BPM).
+            if (variant == 3)
+                for (auto pos : { 0.0, 1.5, 3.0 })
+                {
+                    const auto start = (int) std::llround ((b + pos) * beat);
+                    addSaw (out, numSamples, sampleRate, start, (int) (0.9 * beat), midiToHz (31), 0.5f, 600.0);
+                }
+
+            noiseAt (b + 1.0, 0.6f, 0.06, false);   // snare
+            noiseAt (b + 3.0, 0.6f, 0.06, false);
+
+            for (int e = 0; e < 8; ++e)
+                noiseAt (b + e * 0.5, 0.18f, 0.012, true);   // hats
+        }
+
+        return buffer;
+    }
+
     inline juce::AudioBuffer<float> makeTrack (double sampleRate, double seconds, double bpm,
                                                int tonicPitchClass = -1, bool minor = false,
                                                double a4 = 440.0, Style style = Style::a)
