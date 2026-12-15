@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.1.2 LANGUAGES C CXX)
+project(QStem VERSION 0.1.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -178,7 +178,8 @@ if(QSTEM_BUILD_TESTS)
             ${QSTEM_ANALYSIS_SOURCES}
             ${QSTEM_IO_SOURCES}
             Tests/AnalysisTests.cpp
-            Tests/FileTests.cpp)
+            Tests/FileTests.cpp
+            Tests/KeyTemplateParity.cpp)
 
     target_include_directories(QStemTests PRIVATE Source Tests)
     target_include_directories(QStemTests SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS})

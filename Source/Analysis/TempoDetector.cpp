@@ -16,6 +16,9 @@ namespace
     constexpr double maxAnalysisHz   = 11000.0; // ignore spectral flux above this
     constexpr double lowBandMaxHz    = 250.0;   // "kick band" used for the half/double decision
     constexpr float  doubleTimeRatio = 0.6f;    // kick pulse needed at 2x to prefer the faster tempo
+    constexpr double threeTwoMinBpm  = 100.0;   // range where a 2/3-tempo (drum & bass) reading can happen
+    constexpr double threeTwoMaxBpm  = 125.0;
+    constexpr double threeTwoRatio   = 0.8;     // the 1.5x tempo must score at least this share of the winner
     constexpr int    coarseMultiples = 8;
     constexpr int    fineMultiples   = 32;
 
@@ -254,6 +257,24 @@ TempoDetector::Result TempoDetector::analyse (const float* mono, int numSamples,
         }
     }
 
+    // ---- 2:3 check (drum & bass) -----------------------------------------
+    // Syncopated drum & bass can score slightly higher at 2/3 of its tempo
+    // (174 -> 116) than at the real one. When the tempo 1.5x faster scores
+    // nearly as well, it's the real pulse. Measured on Darel's 1,687-track
+    // library: fixes 80 tracks (all drum & bass), makes none worse.
+    if (bestBpm >= threeTwoMinBpm && bestBpm <= threeTwoMaxBpm && ! result.candidates.empty())
+    {
+        const auto target = bestBpm * 1.5;
+        for (const auto& c : result.candidates)
+        {
+            if (std::abs (c.bpm - target) <= 0.015 * target && c.score >= threeTwoRatio * bestWeighted)
+            {
+                bestBpm = c.bpm;
+                break;
+            }
+        }
+    }
+
     // ---- Half/double-time decision -----------------------------------------
     // The full-band comb can't tell a 140 BPM groove with claps on 2 and 4 from
     // a 70 BPM one (every 70 BPM peak is also a 140 BPM peak). The kick decides:
@@ -297,6 +318,10 @@ TempoDetector::Result TempoDetector::analyse (const float* mono, int numSamples,
     const auto z = stdDev > 0.0 ? (bestRaw - mean) / stdDev : 0.0;
 
     result.confidence = (float) juce::jlimit (0.0, 1.0, (z - 1.0) / 4.0);
+    // Fast tempos (drum & bass, jungle) are shown at half speed: 174 -> 87.
+    if (result.bpm >= halfTimeFrom - 1.0e-9)
+        result.bpm /= 2.0;
+
     result.valid = true;
     return result;
 }

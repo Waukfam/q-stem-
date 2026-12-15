@@ -45,9 +45,11 @@ namespace
         g.drawText (value, row, juce::Justification::centredLeft, true);
     }
 
-    // Tempo confidence: >= 0.5 high, >= 0.25 medium. Key: >= 0.3 high, >= 0.12 medium.
+    // Tempo confidence: >= 0.5 high, >= 0.25 medium.
+    // Key: calibrated on Darel's library (v0.1.3): "High" (margin >= 0.12) matched
+    // the tags 77% of the time, "Medium" about 60%, "Low" about 40%.
     constexpr float tempoHigh = 0.5f, tempoMedium = 0.25f;
-    constexpr float keyHigh   = 0.3f, keyMedium   = 0.12f;
+    constexpr float keyHigh   = 0.8f, keyMedium   = 0.33f;
 }
 
 //==============================================================================

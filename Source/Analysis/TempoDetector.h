@@ -51,4 +51,9 @@ namespace TempoDetector
 
     /** Snaps to a whole BPM when within this distance. */
     constexpr double snapToIntegerWithin = 0.1;
+
+    /** Tempos at or above this are reported at half speed: drum & bass reads
+        87 rather than 174, the convention in Darel's library (and rekordbox's
+        default range). The 2x button in the app shows the full tempo. */
+    constexpr double halfTimeFrom = 160.0;
 }
