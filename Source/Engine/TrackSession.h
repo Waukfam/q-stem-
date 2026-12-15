@@ -45,6 +45,8 @@ public:
         int          sourceChannels = 0;
         int          bitsPerSample = 0;
         juce::String formatName;
+        double       skippedSeconds = 0.0;   // damaged audio replaced by silence
+        bool         truncated = false;      // file ended earlier than its header said
         std::shared_ptr<const Overview> overview;
 
         // Analysis
@@ -80,6 +82,12 @@ public:
         contents with the track and returns true. */
     bool renderPreview (juce::AudioBuffer<float>& buffer);
 
+    /** Preview volume in dB (minVolumeDb means silent). Saved in the project. */
+    void   setPreviewVolumeDb (double db);
+    double getPreviewVolumeDb() const noexcept       { return previewVolumeDb; }
+    static constexpr double minVolumeDb = -60.0;
+    static constexpr double maxVolumeDb = 6.0;
+
     void   setPlaying (bool shouldPlay);
     bool   isPlaying() const                         { return transport.isPlaying(); }
     double getPositionSeconds() const                { return transport.getCurrentPosition(); }
@@ -106,6 +114,7 @@ private:
     State state;
     int generation = 0;
     TagIO::KeyNotation keyNotation = TagIO::KeyNotation::standard;
+    double previewVolumeDb = 0.0;
 
     // Audio for playback, kept alive while the transport uses it.
     std::shared_ptr<juce::AudioBuffer<float>> audio;

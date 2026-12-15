@@ -23,6 +23,7 @@ public:
         juce::File   file;
         bool         analysed = false;
         juce::String error;
+        juce::String warning;             // e.g. damaged file loaded partially
 
         double       bpm = 0.0;           // 0 = not detected
         bool         keyValid = false;

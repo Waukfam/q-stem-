@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 1, analyzer (v0.1.0).**
+> **Current stage: Milestone 1, analyzer (v0.1.1).**
 > Load a track, see its waveform, get its **BPM** and **key** (standard and Camelot), preview it, and
 > write BPM/key into the file's tags. Stem separation arrives in Milestone 2.
 
@@ -38,7 +38,12 @@ colours. The card also shows the relative key, and the tuning if the track isn't
 
 **Preview.** **Play** plays the loaded track. In the standalone app it plays through your audio
 interface (Space bar plays/pauses). In Studio Pro it plays through the track Q Stem is on, replacing
-that track's audio while it plays. Click or drag on the waveform to jump.
+that track's audio while it plays. Click or drag on the waveform to jump. The **Volume** slider sets
+the preview level (double-click it to reset to 0 dB). It's remembered with your project.
+
+**Damaged files.** A file that ends early (e.g. an interrupted download) loads up to where it ends,
+and a short unreadable stretch plays as silence instead of failing the whole track. The line under
+the file name says when that happened.
 
 **File tags.** Shows the BPM and key already stored in the file (from Mixed In Key, rekordbox,
 Serato...) and whether they agree with Q Stem. **Write to file** saves Q Stem's BPM and key into the
@@ -50,18 +55,14 @@ artwork, cue points and everything else are left alone. rekordbox and Serato rea
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for Milestone 1
+## Test checklist for v0.1.1
 
-1. **Install** v0.1.0 over the old version (same steps as above).
-2. **Standalone:** open Q Stem from the Start menu and drop in a track you know well. Check the BPM
-   and key. Press **Play**, then click around the waveform.
-3. **Formats:** try one each of WAV, AIFF, FLAC and MP3.
-4. **Tags:** on a *copy* of a track, click **Write to file**, then load it into rekordbox or Serato
-   and confirm the BPM and key show up.
-5. **In Studio Pro:** add Q Stem to a track, open a file in it, and check that the track reloads
-   when you close and reopen the project.
-6. **Accuracy:** run **Compare folder...** on a folder of 50–200 tracks that Mixed In Key has
-   already analysed, and send the CSV from your Desktop (or just the summary line).
+1. **Install** v0.1.1 over the old version.
+2. **Volume:** load a track, press **Play**, move the **Volume** slider. Double-click it to reset.
+3. **The MP3s that failed before** (e.g. *Gene Farris & Green Velvet - LOL*, *La La Land*,
+   *Chance*): load each one. They should open now.
+4. **Accuracy:** run **Compare folder...** again on the same *Green* folder, then a bigger one
+   (100+ tracks) if you can, and send the CSV.
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 
@@ -128,9 +129,12 @@ installer/QStem.iss         Windows installer script
 
 - *BPM*: tested on synthetic grooves from 90 to 174 BPM at 44.1 and 48 kHz. It assumes a steady
   tempo. Tracks with tempo changes get the dominant tempo.
-- *Key*: uses Krumhansl–Kessler templates, which handle the natural-minor progressions common in
-  house/EDM. The report also records what the Temperley templates would have said, so real-library
-  results can decide between them.
+- *Key*: whitened semitone spectrum with overtone removal and kick-range exclusion, matched
+  against Krumhansl–Kessler templates (good with the natural-minor progressions common in house).
+  The first real-library report (v0.1.0) matched Mixed In Key on only 1 of 18 tracks, mostly
+  calling minor tracks major and getting pulled towards the kick drum's pitch. v0.1.1 fixes both
+  causes; on synthetic tech-house it went from 35/108 to 97/108. `QStemTests --sweep` compares
+  settings side by side for further tuning.
 - Synthetic tests only prove the code is correct. Real-world accuracy comes from **Compare folder**.
 
 **Releasing a new version:** bump `project(QStem VERSION x.y.z)` in `CMakeLists.txt` and merge to

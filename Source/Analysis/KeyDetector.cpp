@@ -6,10 +6,8 @@
 
 namespace
 {
-    constexpr double minFrequency    = 55.0;     // A1
-    constexpr double maxFrequency    = 2100.0;   // ~C7
     constexpr double targetBinHz     = 1.4;      // frequency resolution we want
-    constexpr float  peakOverMean    = 2.0f;     // a peak must beat the frame's mean by this
+    constexpr double overtoneCents   = 30.0;     // how close to an exact multiple counts as an overtone
     constexpr double twoPi           = juce::MathConstants<double>::twoPi;
 
     // Key templates, index 0 = tonic. Values from the published profiles.
@@ -25,6 +23,45 @@ namespace
         float midi;        // fractional MIDI note number
         float amplitude;   // compressed magnitude
     };
+
+    struct RawPeak
+    {
+        double frequency;
+        float  magnitude;
+        float  weight;     // 1 = a note; overtoneWeight = an overtone of a lower note
+    };
+
+    /** Marks peaks that are non-octave overtones of a lower peak. 'frame' is
+        sorted by frequency. The lower peak must be reasonably strong compared
+        to the candidate, as a real fundamental would be. */
+    void markOvertones (std::vector<RawPeak>& frame, float overtoneWeight)
+    {
+        for (size_t i = 1; i < frame.size(); ++i)
+        {
+            for (size_t j = 0; j < i; ++j)
+            {
+                if (frame[j].weight < 1.0f || frame[j].magnitude < 0.25f * frame[i].magnitude)
+                    continue;   // only true notes, of comparable strength, can own overtones
+
+                const auto ratio = frame[i].frequency / frame[j].frequency;
+                const auto h = std::round (ratio);
+                if (h < 2.0 || h > 16.0)
+                    continue;
+
+                const auto cents = 1200.0 * std::abs (std::log2 (ratio / h));
+                if (cents > overtoneCents)
+                    continue;
+
+                // 2x, 4x, 8x, 16x are the same note an octave up: keep them.
+                const auto harmonic = (int) h;
+                const auto isOctave = (harmonic & (harmonic - 1)) == 0;
+                if (! isOctave)
+                    frame[i].weight = overtoneWeight;
+
+                break;
+            }
+        }
+    }
 
     double pearson (const std::array<float, 12>& chroma, int tonic, const std::array<double, 12>& profile)
     {
@@ -116,7 +153,7 @@ KeyDetector::Result KeyDetector::classifyChroma (const std::array<float, 12>& ch
 }
 
 KeyDetector::Result KeyDetector::analyse (const float* mono, int numSamples, double sampleRate,
-                                          Profile profile, const std::function<bool()>& shouldAbort)
+                                          const Settings& settings, const std::function<bool()>& shouldAbort)
 {
     if (mono == nullptr || sampleRate <= 0.0 || numSamples < (int) (minimumSeconds * sampleRate))
         return {};
@@ -133,14 +170,34 @@ KeyDetector::Result KeyDetector::analyse (const float* mono, int numSamples, dou
     juce::dsp::WindowingFunction<float> window ((size_t) fftSize, juce::dsp::WindowingFunction<float>::hann, false);
 
     const auto binHz    = sampleRate / fftSize;
-    const auto firstBin = juce::jmax (2, (int) std::floor (minFrequency / binHz));
-    const auto lastBin  = juce::jmin (fftSize / 2 - 2, (int) std::ceil (maxFrequency / binHz));
+    const auto firstBin = juce::jmax (2, (int) std::floor (settings.detectMinHz / binHz));
+    const auto lastBin  = juce::jmin (fftSize / 2 - 2, (int) std::ceil (settings.maxHz / binHz));
     const auto numFrames = (numSamples - fftSize) / hop + 1;
 
+    // Fine log-frequency grid for the spectrum method: 10 bands per semitone
+    // from MIDI 23 (~31 Hz) to 100 (~2.6 kHz), filled from every FFT bin.
+    constexpr int fineLowMidi = 23, fineHighMidi = 100, finePerSemitone = 10;
+    constexpr int numFine = (fineHighMidi - fineLowMidi) * finePerSemitone;
+    const auto useSpectrum = settings.method == Method::spectrum;
+
+    std::vector<int> binToFine ((size_t) lastBin + 1, -1);
+    for (int b = firstBin; b <= lastBin; ++b)
+    {
+        const auto midi = 69.0 + 12.0 * std::log2 (b * binHz / 440.0);
+        const auto index = (int) std::lround ((midi - fineLowMidi) * finePerSemitone);
+        if (index >= 0 && index < numFine)
+            binToFine[(size_t) b] = index;
+    }
+
+    std::vector<float> fineFrames;   // numFrames x numFine
+    if (useSpectrum)
+        fineFrames.assign ((size_t) numFrames * numFine, 0.0f);
+
     std::vector<float> fftData ((size_t) fftSize * 2);
+    std::vector<RawPeak> framePeaks;
     std::vector<Peak> peaks;
     std::vector<size_t> frameStarts;   // index into peaks where each frame begins
-    peaks.reserve ((size_t) numFrames * 64);
+    peaks.reserve ((size_t) numFrames * (size_t) settings.maxPeaksPerFrame);
     frameStarts.reserve ((size_t) numFrames + 1);
 
     for (int frame = 0; frame < numFrames; ++frame)
@@ -165,7 +222,16 @@ KeyDetector::Result KeyDetector::analyse (const float* mono, int numSamples, dou
         if (mean <= 1.0e-9f)
             continue;   // silent frame
 
-        const auto threshold = mean * peakOverMean;
+        if (useSpectrum)
+        {
+            auto* fine = fineFrames.data() + (size_t) frame * numFine;
+            for (int b = firstBin; b <= lastBin; ++b)
+                if (const auto index = binToFine[(size_t) b]; index >= 0)
+                    fine[index] += mag[b];
+        }
+
+        const auto threshold = mean * settings.peakThreshold;
+        framePeaks.clear();
 
         for (int b = firstBin; b <= lastBin; ++b)
         {
@@ -180,12 +246,32 @@ KeyDetector::Result KeyDetector::analyse (const float* mono, int numSamples, dou
             const auto denom = a - 2.0f * bm + c;
             const auto offset = std::abs (denom) > 1.0e-12f ? 0.5f * (a - c) / denom : 0.0f;
 
-            const auto freq = (b + juce::jlimit (-0.5f, 0.5f, offset)) * binHz;
-            const auto midi = (float) (69.0 + 12.0 * std::log2 (freq / 440.0));
+            framePeaks.push_back ({ (b + juce::jlimit (-0.5f, 0.5f, offset)) * binHz, m / mean, 1.0f });
+        }
 
-            // Square-root compression: loud parts still count more, but a
-            // single loud stab can't outweigh the rest of the track.
-            peaks.push_back ({ midi, std::sqrt (m / mean) });
+        // Keep only the strongest peaks (the rest is mostly noise), in frequency order.
+        if ((int) framePeaks.size() > settings.maxPeaksPerFrame)
+        {
+            std::nth_element (framePeaks.begin(), framePeaks.begin() + settings.maxPeaksPerFrame, framePeaks.end(),
+                              [] (const RawPeak& x, const RawPeak& y) { return x.magnitude > y.magnitude; });
+            framePeaks.resize ((size_t) settings.maxPeaksPerFrame);
+            std::sort (framePeaks.begin(), framePeaks.end(),
+                       [] (const RawPeak& x, const RawPeak& y) { return x.frequency < y.frequency; });
+        }
+
+        if (settings.removeOvertones)
+            markOvertones (framePeaks, settings.overtoneWeight);
+
+        for (const auto& p : framePeaks)
+        {
+            if (p.frequency < settings.chromaMinHz)
+                continue;   // kick-drum territory: used above to find overtones, not counted as notes
+
+            const auto midi = (float) (69.0 + 12.0 * std::log2 (p.frequency / 440.0));
+
+            // Compressed weight: loud parts still count more, but a single
+            // loud stab can't outweigh the rest of the track.
+            peaks.push_back ({ midi, p.weight * std::pow (p.magnitude, settings.amplitudeExponent) });
         }
     }
 
@@ -208,10 +294,77 @@ KeyDetector::Result KeyDetector::analyse (const float* mono, int numSamples, dou
     // ---- 3. Chroma -----------------------------------------------------------
     std::array<float, 12> chroma {};
 
+    if (useSpectrum)
+    {
+        constexpr int numSemis = fineHighMidi - fineLowMidi;
+
+        // Fine band -> (tuned semitone, weight), computed once.
+        struct Tap { int semitone; float weight; };
+        std::vector<Tap> taps ((size_t) numFine);
+        for (int j = 0; j < numFine; ++j)
+        {
+            const auto relative = (double) j / finePerSemitone - tuningSemitones;   // semitones above fineLowMidi
+            const auto nearest = std::round (relative);
+            const auto d = relative - nearest;
+            const auto w = std::cos (juce::MathConstants<double>::pi * d);
+            taps[(size_t) j] = { (int) nearest, (float) (w * w) };
+        }
+
+        // Overtones of a note, in semitones above it, with saw-like strength 1/h.
+        // Octaves (2x, 4x, 8x) are left alone: same note name.
+        struct Overtone { int semitones; float strength; };
+        const Overtone overtones[] = { { 19, 1.0f / 3 }, { 28, 1.0f / 5 }, { 31, 1.0f / 6 }, { 34, 1.0f / 7 },
+                                       { 38, 1.0f / 9 }, { 40, 1.0f / 10 } };
+
+        std::vector<float> semis ((size_t) numSemis), whitened ((size_t) numSemis);
+        const auto chromaMinMidi = 69.0 + 12.0 * std::log2 (settings.chromaMinHz / 440.0);
+
+        for (int frame = 0; frame < numFrames; ++frame)
+        {
+            std::fill (semis.begin(), semis.end(), 0.0f);
+            const auto* fine = fineFrames.data() + (size_t) frame * numFine;
+
+            for (int j = 0; j < numFine; ++j)
+                if (const auto& t = taps[(size_t) j]; t.semitone >= 0 && t.semitone < numSemis)
+                    semis[(size_t) t.semitone] += t.weight * fine[j];
+
+            // Whitening: subtract the local average so broadband sound (hats,
+            // claps, the kick's pitch sweep) cancels out and notes stand out.
+            const auto w = settings.whitenSemitones;
+            for (int k = 0; k < numSemis; ++k)
+            {
+                const auto lo = juce::jmax (0, k - w), hi = juce::jmin (numSemis - 1, k + w);
+                double local = 0.0;
+                for (int i = lo; i <= hi; ++i)
+                    local += semis[(size_t) i];
+                local /= (hi - lo + 1);
+                whitened[(size_t) k] = juce::jmax (0.0f, semis[(size_t) k] - (float) local);
+            }
+
+            // Remove each note's expected overtones (lowest notes first).
+            if (settings.overtoneSubtract > 0.0f)
+                for (int k = 0; k < numSemis; ++k)
+                    if (const auto v = whitened[(size_t) k]; v > 0.0f)
+                        for (const auto& o : overtones)
+                            if (k + o.semitones < numSemis)
+                            {
+                                auto& target = whitened[(size_t) (k + o.semitones)];
+                                target = juce::jmax (0.0f, target - settings.overtoneSubtract * o.strength * v);
+                            }
+
+            for (int k = 0; k < numSemis; ++k)
+            {
+                const auto midi = fineLowMidi + k;
+                if (midi < chromaMinMidi || whitened[(size_t) k] <= 0.0f)
+                    continue;   // kick-drum territory, or nothing there
+
+                chroma[(size_t) (midi % 12)] += std::pow (whitened[(size_t) k], settings.spectrumExponent);
+            }
+        }
+    }
+    else
     for (size_t f = 0; f + 1 < frameStarts.size(); ++f)
     {
-        std::array<float, 12> frameChroma {};
-
         for (auto i = frameStarts[f]; i < frameStarts[f + 1]; ++i)
         {
             const auto m = peaks[i].midi - tuningSemitones;
@@ -220,11 +373,8 @@ KeyDetector::Result KeyDetector::analyse (const float* mono, int numSamples, dou
             const auto weight = std::cos (juce::MathConstants<double>::pi * deviation);
             const auto pc = ((int) nearest % 12 + 12) % 12;
 
-            frameChroma[(size_t) pc] += (float) (weight * weight) * peaks[i].amplitude;
+            chroma[(size_t) pc] += (float) (weight * weight) * peaks[i].amplitude;
         }
-
-        for (int pc = 0; pc < 12; ++pc)
-            chroma[(size_t) pc] += frameChroma[(size_t) pc];
     }
 
     const auto maxValue = *std::max_element (chroma.begin(), chroma.end());
@@ -235,7 +385,7 @@ KeyDetector::Result KeyDetector::analyse (const float* mono, int numSamples, dou
         c /= maxValue;
 
     // ---- 4. Match against key templates -------------------------------------
-    auto result = classifyChroma (chroma, profile);
+    auto result = classifyChroma (chroma, settings.profile);
     result.tuningCents = tuningSemitones * 100.0;
     return result;
 }

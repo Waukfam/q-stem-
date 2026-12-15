@@ -34,7 +34,6 @@ TrackAnalyzer::Result TrackAnalyzer::analyse (const juce::AudioBuffer<float>& mo
     if (shouldAbort && shouldAbort())
         return {};
 
-    result.key = KeyDetector::analyse (samples, numSamples, sampleRate,
-                                       KeyDetector::Profile::krumhansl, shouldAbort);
+    result.key = KeyDetector::analyse (samples, numSamples, sampleRate, KeyDetector::Settings{}, shouldAbort);
     return result;
 }

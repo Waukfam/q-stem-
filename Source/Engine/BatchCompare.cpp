@@ -144,6 +144,8 @@ juce::String BatchCompare::toCsv (const std::vector<Row>& rows)
         else if (row.bpm <= 0.0 && ! row.keyValid)    status = "no BPM or key detected (too short or no music?)";
         else if (row.bpm <= 0.0)                      status = "no BPM detected";
         else if (! row.keyValid)                      status = "no key detected";
+        if (row.analysed && row.warning.isNotEmpty())
+            status << " (" << row.warning << ")";
         f.add (csvField (status));
         f.add (csvField (bpmText (row.bpm)));
         f.add (csvField (row.tags.bpm ? bpmText (*row.tags.bpm) : juce::String()));
@@ -253,6 +255,11 @@ void BatchCompare::start (const juce::File& folder, bool recursive)
                 }
 
                 row.analysed = true;
+
+                if (audio.truncated)
+                    row.warning = "file ends early";
+                else if (audio.skippedSeconds > 0.0)
+                    row.warning = juce::String (juce::roundToInt (audio.skippedSeconds)) + " s unreadable";
                 row.bpm = result.tempo.valid ? result.tempo.bpm : 0.0;
                 row.keyValid = result.key.valid;
                 row.key = result.key.key;
