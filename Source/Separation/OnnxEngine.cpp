@@ -104,6 +104,7 @@ struct OnnxEngine::Impl
             options.SetInterOpNumThreads (1);
             options.AddConfigEntry ("session.intra_op.allow_spinning", "0");
             options.AddConfigEntry ("session.inter_op.allow_spinning", "0");
+            options.AddConfigEntry ("session.set_denormal_as_zero", "1");
 
             if (gpu)
             {

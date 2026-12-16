@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 2, stem separation (v0.2.1, stability).**
+> **Current stage: Milestone 2, stem separation (v0.2.2, full-speed CPU).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -58,15 +58,19 @@ artwork, cue points and everything else are left alone. rekordbox and Serato rea
 Drums, Bass and Other** using the HTDemucs model. The **Processor** menu next to the button picks
 where it runs:
 
-- **CPU (safe)**, the default. Uses half your CPU cores at low priority and never touches the
-  graphics card. Slower (a few minutes per track) but can't stress the GPU or power supply.
-- **GPU (fast)**: the graphics card through DirectML (AMD cards like the RX 5600 XT work). The
-  first run after opening Q Stem takes a few extra seconds while the model loads onto the GPU.
+- **CPU (full)**, the default. Uses all your processor cores. The safe, fast choice on a PC whose
+  power supply can't run the graphics card at full load.
+- **CPU (light)**: half the cores, so a DAW playing at the same time stays smooth.
+- **GPU (fast)**: the graphics card through DirectML (AMD cards like the RX 5600 XT work). Needs a
+  power supply that can handle the card at full load (for the RX 5600 XT, 500–550 W). The first
+  run after opening Q Stem takes a few extra seconds while the model loads onto the GPU. If a GPU
+  run has ever restarted the PC, Q Stem asks before switching back to it.
 
-The status line shows progress and, when done, how long it took and on which processor.
+The status line shows progress, the time left, and when done, how long it took and on what
+(e.g. "Done in 120 s on CPU (4 cores)").
 
 **Safety net.** If a GPU run ever stops your PC (or Q Stem) before it finishes, Q Stem notices the
-next time it opens, switches itself back to **CPU (safe)**, and shows a yellow warning. It can't
+next time it opens, switches itself back to **CPU (full)**, and shows a yellow warning. It can't
 restart your PC in a loop. Every run writes a step-by-step log, saved to disk line by line so it
 survives a hard restart: click **Log** to see it (`%APPDATA%\Q Stem\Logs`). The run that crashed is
 kept as `separation-crash.log`.
@@ -87,25 +91,20 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.2.1 (finding the PC restart)
+## Test checklist for v0.2.2
 
-v0.2.0 restarted the PC when Separate was clicked. v0.2.1 is about finding out why, safely.
-Save any open work first, and use the **standalone app** for all of this.
+Darel's PC (ASUS M11AD) has a 300 W power supply, which can't run the RX 5600 XT at full load, so
+GPU runs restart it. Stay on the CPU until the power supply is upgraded.
 
-1. **Windows' own record of the restarts (no Q Stem needed).** Start menu → type
-   **reliability** → open **View reliability history**. Click today's red ✖ entries and screenshot
-   the details. "Windows was not properly shut down" with no blue screen points to **power**;
-   a "BlueScreen" / "Hardware error" entry with a code points to the **graphics driver**.
-2. **Install** v0.2.1. It starts in **CPU (safe)**.
-3. **CPU test:** separate a ~4-minute track on **CPU (safe)**. Note the "Done in …" line.
-   *If the PC restarts on the CPU too*, stop here: that's not the graphics card.
-4. **GPU test (once):** switch **Processor** to **GPU (fast)** and separate the same track.
-   - If it finishes: note the "Done in … s on GPU" line. 🎉
-   - If the PC restarts: open Q Stem again (it will be back on CPU with a yellow warning), click
-     **Log**, and send me `separation-crash.log`. Don't retry the GPU.
-5. **Drag to DAW** (any run that finished): drag **Drag all** into an empty Studio Pro song.
+1. **Install** v0.2.2. The Processor menu should read **CPU (full)**. (If it says CPU (light),
+   pick CPU (full).)
+2. Separate the same 4-minute track as before. v0.2.1 took 219 s on 2 cores. Note the new
+   "Done in … s on CPU (4 cores)" line. Expect roughly 2 minutes.
+3. Check the **time left** estimate while it runs, and that the PC stays usable.
+4. Optional: in Studio Pro with the plugin, try **CPU (light)** while the song plays, to see if
+   playback stays smooth.
 
-Send back: the screenshots from step 1, the "Done in …" lines, and the log if the GPU test failed.
+Send back: the "Done in …" line.
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 

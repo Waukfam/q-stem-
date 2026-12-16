@@ -7,14 +7,16 @@
     to find out why it did.
 
     1. Processor setting (shared by the app and the plugin):
-         CPU (safe)  the default. Limited threads, no busy-waiting.
-         GPU (fast)  DirectML on the graphics card.
+         CPU (full)   the default. All physical cores, no busy-waiting.
+         CPU (light)  half the cores: leaves room for a DAW that's playing.
+         GPU (fast)   DirectML on the graphics card. Needs a power supply that
+                      can take the card at full load (see the crash guard).
 
     2. Crash guard. Right before Q Stem touches the GPU it writes a small
        marker file to disk, and removes it when the GPU work ends (finished,
        failed or cancelled). If a marker is still there next time and the PC
        has restarted since (or that Q Stem process is gone), the GPU run took
-       the machine down: Q Stem switches itself to CPU (safe), keeps the log
+       the machine down: Q Stem switches itself to CPU (full), keeps the log
        of that run, and says so, so it can't restart the PC in a loop.
 
     3. Diagnostic log: %APPDATA%\Q Stem\Logs\separation.log. Every step is
@@ -25,10 +27,14 @@
 */
 namespace SeparationSafety
 {
-    enum class Processor { cpu, gpu };
+    enum class Processor { cpuFull, cpuLight, gpu };
 
     Processor getProcessor();
     void setProcessor (Processor);
+
+    /** True once a GPU run has taken the PC (or Q Stem) down, until a GPU run
+        completes. Choosing GPU then asks for confirmation. */
+    bool gpuHasFailedBefore();
 
     /** Message shown after a crash was detected (empty if none). */
     juce::String getCrashNotice();
@@ -43,9 +49,13 @@ namespace SeparationSafety
     void markGpuWorkStarted (const juce::String& step);
     void markGpuWorkFinished();
 
-    /** CPU threads for separation: half the physical cores (min 1, max 8),
-        or QSTEM_CPU_THREADS if set. */
-    int cpuThreads();
+    /** Marks a successful GPU run (clears gpuHasFailedBefore). */
+    void noteGpuRunCompleted();
+
+    /** CPU threads for separation with this processor setting:
+        full = all physical cores (max 16), light / gpu = half (min 1, max 8).
+        QSTEM_CPU_THREADS overrides. */
+    int cpuThreads (Processor);
 
     //==========================================================================
     juce::File logFolder();

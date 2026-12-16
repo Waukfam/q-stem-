@@ -66,6 +66,7 @@ public:
 
         Stage        stage = Stage::none;
         float        progress = 0.0f;            // 0..1 while separating
+        double       startedMs = 0.0;            // when separating began (for "time left")
         juce::String device;                     // "GPU (DirectML)" or "CPU"
         juce::String gpuNote;                    // why not on the GPU, if on the CPU
         juce::String error;
@@ -186,7 +187,7 @@ private:
     std::shared_ptr<const PreviewSource::StemAudio> stemAudio;
     std::array<bool, PreviewSource::maxStems> stemMuted {}, stemSoloed {};
     std::shared_ptr<OnnxEngine> engine;
-    bool engineForGpu = false;   // which processor 'engine' was created for
+    int engineSettingsKey = -1;   // processor + threads 'engine' was created for
     std::shared_ptr<std::atomic<bool>> separationAbort;
     int separationCounter = 0, separationGeneration = -1;   // like 'generation', for separation results
     juce::ThreadPool separationPool { juce::ThreadPoolOptions{}.withThreadName ("Q Stem separation")
