@@ -46,10 +46,10 @@ namespace
     }
 
     // Tempo confidence: >= 0.5 high, >= 0.25 medium.
-    // Key: calibrated on Darel's library (v0.1.3): "High" (margin >= 0.12) matched
-    // the tags 77% of the time, "Medium" about 60%, "Low" about 40%.
+    // Key: calibrated on Darel's full library (v0.1.4): "High" matched the
+    // tags 83% of the time, "Medium" about 60%, "Low" about 37%.
     constexpr float tempoHigh = 0.5f, tempoMedium = 0.25f;
-    constexpr float keyHigh   = 0.8f, keyMedium   = 0.33f;
+    constexpr float keyHigh   = 0.75f, keyMedium  = 0.25f;
 }
 
 //==============================================================================

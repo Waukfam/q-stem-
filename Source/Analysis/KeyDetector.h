@@ -29,12 +29,13 @@
       6. Fold into a 12-bin chroma (pitch-class) profile, compress it
          (square root) and correlate it with all 24 rotated key templates.
 
-    Templates (v0.1.3): fitted to Darel's own library of 1,687 tagged house
-    and drum & bass tracks, plus a bias towards minor keys (97% of those tags
-    are minor). In 5-fold cross-validation they matched the tags on 60.7% of
-    tracks (MIREX score 0.705), against 45.4% (0.563) for the textbook
-    Krumhansl-Kessler templates used before. Krumhansl and Temperley remain
-    available through Settings.
+    Classifier (v0.1.4): a model trained on Darel's full library of 3,190
+    tagged tracks (house, drum & bass, hip-hop, R&B, pop). In 5-fold
+    cross-validation it matched the tags on 61.5% of tracks (MIREX 0.712),
+    against 58.2% for the v0.1.3 templates and 44.8% for textbook
+    Krumhansl-Kessler on the same tracks. Its confidence is well calibrated:
+    "high" answers (>= 0.75) matched 83% of the time. Template profiles
+    (library, Krumhansl, Temperley) remain available through Settings.
 
     On synthetic tech-house grooves (minor keys, untuned kicks, saw bass)
     the detector scores 99/108 exact.
@@ -43,13 +44,15 @@ namespace KeyDetector
 {
     enum class Profile
     {
-        library,      // fitted to Darel's tagged library (default since v0.1.3)
+        trained,      // trained model on Darel's full library (default since v0.1.4)
+        library,      // templates fitted to the House folder (v0.1.3)
         krumhansl,    // Krumhansl & Kessler (1982), the v0.1.1-v0.1.2 default
         temperley     // Temperley (2005)
     };
 
     /** Margin over the runner-up key that counts as full confidence. */
-    constexpr double confidenceFullMargin = 0.15;
+    constexpr double confidenceFullMargin = 0.15;          // template profiles (correlation units)
+    constexpr double trainedConfidenceFullMargin = 2.0;    // trained model (logit units)
 
     struct Result
     {
@@ -60,7 +63,7 @@ namespace KeyDetector
         double     tuningCents = 0.0;      // estimated deviation from A440
         std::array<float, 12> chroma {};   // normalised pitch-class profile (C..B)
 
-        MusicalKey alternativeKey;         // previous method's answer (Krumhansl), for reports
+        MusicalKey alternativeKey;         // previous release's answer, for reports
     };
 
     constexpr double minimumSeconds = 5.0;
@@ -75,8 +78,9 @@ namespace KeyDetector
     struct Settings
     {
         Method  method           = Method::spectrum;
-        Profile profile          = Profile::library;
-        double  minorBias        = 0.15;     // added to every minor key's score (house is mostly minor)
+        Profile profile          = Profile::trained;
+        double  minorBias        = 0.0;      // extra score for minor keys (the trained model has its own calibration;
+                                             // use 0.15 with Profile::library)
         double  chromaPower      = 0.5;      // chroma compression before matching templates
         double  detectMinHz      = 35.0;     // lowest peak used to recognise overtones
         double  chromaMinHz      = 90.0;     // lowest peak that counts as a note

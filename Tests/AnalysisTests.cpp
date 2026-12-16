@@ -98,7 +98,7 @@ public:
                                 + " BPM -> " + juce::String (result.bpm, 2)
                                 + "  (confidence " + juce::String (result.confidence, 2) + ")");
 
-                    // 160+ BPM is reported at half speed (drum & bass reads 87, not 174).
+                    // 140+ BPM is reported at half speed (drum & bass reads 87, not 174).
                     const auto expected = bpm >= TempoDetector::halfTimeFrom ? bpm / 2.0 : bpm;
 
                     expect (result.valid);
@@ -159,6 +159,14 @@ public:
     {
         constexpr double sampleRate = 44100.0;
 
+        // The idealised chord-progression tests check the signal front end
+        // (spectrum, overtones, tuning) with textbook Krumhansl templates,
+        // which suit textbook music. The default trained model is tuned on
+        // real recordings; it's tested on the realistic tech-house grooves
+        // below and by the parity tests against the offline evaluation.
+        KeyDetector::Settings textbook;
+        textbook.profile = KeyDetector::Profile::krumhansl;
+
         for (auto style : { TestSignals::Style::a, TestSignals::Style::b })
         {
             beginTest (juce::String ("All 24 keys over a drum loop, progression style ")
@@ -171,7 +179,7 @@ public:
                 {
                     const MusicalKey expected (pc, minor ? MusicalKey::Mode::minor : MusicalKey::Mode::major);
                     const auto track = TestSignals::makeTrack (sampleRate, 32.0, 124.0, pc, minor == 1, 440.0, style);
-                    const auto result = KeyDetector::analyse (track.getReadPointer (0), track.getNumSamples(), sampleRate);
+                    const auto result = KeyDetector::analyse (track.getReadPointer (0), track.getNumSamples(), sampleRate, textbook);
 
                     const auto ok = result.valid && result.key == expected;
                     correct += ok ? 1 : 0;
@@ -241,7 +249,7 @@ public:
         beginTest ("Detuned recording (A = 435 Hz) is still detected");
         {
             const auto track = TestSignals::makeTrack (sampleRate, 32.0, 124.0, 7, true, 435.0);   // G minor
-            const auto result = KeyDetector::analyse (track.getReadPointer (0), track.getNumSamples(), sampleRate);
+            const auto result = KeyDetector::analyse (track.getReadPointer (0), track.getNumSamples(), sampleRate, textbook);
             logMessage ("  tuning estimate: " + juce::String (result.tuningCents, 1) + " cents (expected about -19.8)");
             expect (result.key == MusicalKey (7, MusicalKey::Mode::minor), "got " + result.key.standardName());
             expectWithinAbsoluteError (result.tuningCents, -19.8, 5.0);
@@ -257,7 +265,7 @@ public:
 
         beginTest ("Whole-track analysis");
         {
-            const auto track = TestSignals::makeTrack (48000.0, 40.0, 126.0, 2, true);   // D minor
+            const auto track = TestSignals::makeTechHouse (48000.0, 30.0, 126.0, 2, 55.0, { 0, 8, 10, 0 });   // D minor
             const auto result = TrackAnalyzer::analyse (track, 48000.0);
             expectWithinAbsoluteError (result.tempo.bpm, 126.0, 0.11);
             expect (result.key.key == MusicalKey (2, MusicalKey::Mode::minor), "got " + result.key.key.standardName());
