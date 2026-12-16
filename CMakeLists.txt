@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.2.0 LANGUAGES C CXX)
+project(QStem VERSION 0.2.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -128,7 +128,8 @@ set(QSTEM_ANALYSIS_SOURCES
 set(QSTEM_SEPARATION_SOURCES
     Source/Separation/DemucsSpectrogram.cpp
     Source/Separation/OnnxEngine.cpp
-    Source/Separation/StemSeparator.cpp)
+    Source/Separation/StemSeparator.cpp
+    Source/Separation/SeparationSafety.cpp)
 
 # ONNX Runtime headers (the library itself is loaded at run time, never
 # linked). CI points this at the DirectML NuGet package's include folder, so

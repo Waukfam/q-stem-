@@ -1,6 +1,7 @@
 #include "TrackSession.h"
 #include "IO/StemExporter.h"
 #include "Separation/OnnxEngine.h"
+#include "Separation/SeparationSafety.h"
 
 namespace
 {
@@ -87,6 +88,8 @@ struct TrackSession::Separated
 //==============================================================================
 TrackSession::TrackSession()
 {
+    // If a GPU run restarted the PC last time, switch to CPU before anything else.
+    SeparationSafety::checkForGpuCrash();
     updatePersistedState();
 }
 
@@ -256,8 +259,18 @@ void TrackSession::startSeparation()
     auto abortFlag = std::make_shared<std::atomic<bool>> (false);
     separationAbort = abortFlag;
 
-    if (engine == nullptr)
+    // Safety first: a GPU run that never finished means CPU from now on.
+    SeparationSafety::checkForGpuCrash();
+    const auto wantGpu = SeparationSafety::getProcessor() == SeparationSafety::Processor::gpu;
+    const auto cpuThreads = SeparationSafety::cpuThreads();
+
+    // A new engine whenever the processor setting changed (the old one is
+    // released once no job uses it).
+    if (engine == nullptr || engineForGpu != wantGpu)
+    {
         engine = std::make_shared<OnnxEngine>();
+        engineForGpu = wantGpu;
+    }
 
     // Clear any previous stems from the preview before starting again.
     if (memorySource != nullptr)
@@ -276,9 +289,25 @@ void TrackSession::startSeparation()
     const auto track = state.file;
     const auto eng = engine;
 
-    separationPool.addJob (new Job ([weakThis, thisGeneration, mix, sampleRate, track, eng, abortFlag]
+    separationPool.addJob (new Job ([weakThis, thisGeneration, mix, sampleRate, track, eng, abortFlag, wantGpu, cpuThreads]
                                     (const std::function<bool()>& poolAbort)
     {
+        using namespace SeparationSafety;
+
+        beginLog (track.getFileName() + " on " + juce::String (wantGpu ? "GPU (fast)" : "CPU (safe)")
+                  + ", Q Stem " + juce::String (JucePlugin_VersionString));
+        log ("Track: " + juce::String (mix->getNumSamples() / sampleRate, 1) + " s at " + juce::String (sampleRate, 0)
+             + " Hz; CPU threads for separation: " + juce::String (cpuThreads));
+
+        // The GPU marker is removed on every way out of this job (done,
+        // failed, cancelled). Only a crash or restart leaves it behind.
+        struct GpuGuard
+        {
+            bool active;
+            explicit GpuGuard (bool gpu) : active (gpu) { if (active) markGpuWorkStarted ("loading the model onto the GPU"); }
+            ~GpuGuard() { if (active) markGpuWorkFinished(); }
+        } gpuGuard (wantGpu);
+
         auto post = [weakThis] (auto fn)
         {
             juce::MessageManager::callAsync ([weakThis, fn] { if (auto* self = weakThis.get()) fn (*self); });
@@ -287,6 +316,7 @@ void TrackSession::startSeparation()
         auto fail = [&] (const juce::String& message)
         {
             const auto cancelled = shouldAbort();
+            log (cancelled ? juce::String ("Cancelled.") : "FAILED: " + message);
             post ([thisGeneration, message, cancelled] (TrackSession& self)
                   { self.applySeparationFailure (thisGeneration, message, cancelled); });
         };
@@ -294,10 +324,22 @@ void TrackSession::startSeparation()
         // ---- Model (first time only: loading it onto the GPU takes a few seconds)
         if (! eng->isLoaded())
         {
-            const auto loaded = eng->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel ("htdemucs.onnx"), true);
+            OnnxEngine::Options options;
+            options.preferGpu = wantGpu;
+            options.cpuThreads = cpuThreads;
+            options.log = [] (const juce::String& line) { log (line); };
+            const auto loaded = eng->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel ("htdemucs.onnx"), options);
             if (loaded.failed())
                 return fail (loaded.getErrorMessage());
         }
+        else
+        {
+            log ("Model already loaded on " + eng->getDeviceName());
+        }
+
+        if (wantGpu)
+            markGpuWorkStarted (eng->isUsingGpu() ? "separating on the GPU" : "separating (GPU fell back to CPU)");
+        log ("Separating on " + eng->getDeviceName() + (eng->getGpuNote().isNotEmpty() ? " (GPU unavailable: " + eng->getGpuNote() + ")" : juce::String()));
 
         if (shouldAbort())
             return fail ("Cancelled.");
@@ -311,14 +353,33 @@ void TrackSession::startSeparation()
 
         // ---- Separate
         StemSeparator::Stems stems;
+        const auto separationStarted = juce::Time::getMillisecondCounterHiRes();
+        int lastLoggedPercent = -1;
         const auto separated = StemSeparator::separate (*eng, *mix, sampleRate, stems, [&] (float progress)
         {
+            // Every 10%: enough to see how far a run got, without hammering the disk.
+            const auto percent = juce::roundToInt (progress * 100.0f);
+            if (percent / 10 != lastLoggedPercent / 10 || percent == 100)
+            {
+                lastLoggedPercent = percent;
+                log (juce::String (percent) + "% after "
+                     + juce::String ((juce::Time::getMillisecondCounterHiRes() - separationStarted) / 1000.0, 1) + " s");
+            }
+
             post ([thisGeneration, progress, device = eng->getDeviceName()] (TrackSession& self)
                   { self.applySeparationProgress (thisGeneration, Separation::Stage::separating, progress, device); });
         }, shouldAbort);
 
         if (separated.failed() || shouldAbort())
             return fail (separated.failed() ? separated.getErrorMessage() : juce::String ("Cancelled."));
+
+        log ("Separated in " + juce::String (stems.processingSeconds, 1) + " s on " + stems.device
+             + " (" + juce::String (stems.segments) + " segments)");
+        if (gpuGuard.active)
+        {
+            gpuGuard.active = false;   // GPU work is over; saving is disk only
+            markGpuWorkFinished();
+        }
 
         post ([thisGeneration, device = stems.device] (TrackSession& self)
               { self.applySeparationProgress (thisGeneration, Separation::Stage::saving, 1.0f, device); });
@@ -343,6 +404,7 @@ void TrackSession::startSeparation()
         if (shouldAbort())
             return fail ("Cancelled.");
 
+        log ("Saved " + juce::String (result->saved.files.size()) + " stems in " + result->folder.getFullPathName());
         post ([thisGeneration, result] (TrackSession& self) { self.applySeparation (thisGeneration, result); });
     }), true);
 }
@@ -410,6 +472,7 @@ void TrackSession::applySeparation (int thisGeneration, std::shared_ptr<Separate
     updatePreviewMix();
 
     writeTagsToStems();   // if analysis finished first
+    SeparationSafety::clearCrashNotice();   // a clean run since the warning
     sendChangeMessage();
 }
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <juce_core/juce_core.h>
 #include <memory>
 #include <vector>
@@ -35,7 +37,27 @@ public:
     static juce::File findRuntimeLibrary();
     static juce::File findModel (const juce::String& fileName);
 
-    juce::Result load (const juce::File& runtimeLibrary, const juce::File& model, bool preferGpu);
+    struct Options
+    {
+        bool preferGpu = false;
+        /** If the GPU can't be used, run on the CPU instead of failing. */
+        bool fallBackToCpu = true;
+        /** CPU threads ONNX Runtime may use (0 = its default: all cores). */
+        int cpuThreads = 0;
+        /** Receives each step (for the diagnostic log). Called on the loading thread. */
+        std::function<void (const juce::String&)> log;
+    };
+
+    juce::Result load (const juce::File& runtimeLibrary, const juce::File& model, const Options&);
+    juce::Result load (const juce::File& runtimeLibrary, const juce::File& model, bool preferGpu)
+    {
+        Options options;
+        options.preferGpu = preferGpu;
+        return load (runtimeLibrary, model, options);
+    }
+
+    /** The runtime's version, e.g. "1.24.4" (empty until loaded). */
+    juce::String getRuntimeVersion() const;
 
     bool isLoaded() const noexcept;
     const ModelInfo& getModelInfo() const noexcept;

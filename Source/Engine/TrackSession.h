@@ -186,9 +186,12 @@ private:
     std::shared_ptr<const PreviewSource::StemAudio> stemAudio;
     std::array<bool, PreviewSource::maxStems> stemMuted {}, stemSoloed {};
     std::shared_ptr<OnnxEngine> engine;
+    bool engineForGpu = false;   // which processor 'engine' was created for
     std::shared_ptr<std::atomic<bool>> separationAbort;
     int separationCounter = 0, separationGeneration = -1;   // like 'generation', for separation results
-    juce::ThreadPool separationPool { juce::ThreadPoolOptions{}.withThreadName ("Q Stem separation").withNumberOfThreads (1) };
+    juce::ThreadPool separationPool { juce::ThreadPoolOptions{}.withThreadName ("Q Stem separation")
+                                                              .withNumberOfThreads (1)
+                                                              .withDesiredThreadPriority (juce::Thread::Priority::low) };
     BatchCompare batch;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (TrackSession)
