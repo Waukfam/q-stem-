@@ -20,7 +20,7 @@ Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **stand
    - the plugin at `C:\Program Files\Common Files\VST3\Q Stem.vst3`
    - the standalone app at `C:\Program Files\Q Stem\Q Stem.exe` (plus a Start menu shortcut)
    - the separation model and GPU runtime in `C:\Program Files\Q Stem\Models` and `\Runtime`
-     (that's why the installer is around 150 MB; the plugin uses the same copy)
+     (that's why the installer is around 130 MB; the plugin uses the same copy)
 
 To update later, run the newer installer. It replaces the old version in place.
 To remove it, use **Windows Settings → Apps → Q Stem → Uninstall**.
