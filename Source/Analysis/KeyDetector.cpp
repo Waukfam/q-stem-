@@ -21,6 +21,20 @@ namespace
     // 45.4% for Krumhansl-Kessler (see Tests/KeyTemplateParity.cpp).
     constexpr std::array<double, 12> libraryMajor { 0.1275, 0.0646, 0.0863, 0.0626, 0.0949, 0.0863, 0.0661, 0.1076, 0.0694, 0.0951, 0.0622, 0.0773 };
     constexpr std::array<double, 12> libraryMinor { 0.1119, 0.0729, 0.0849, 0.0952, 0.0731, 0.0873, 0.0713, 0.1005, 0.0789, 0.0687, 0.0827, 0.0727 };
+    // Trained key model (v0.1.4), fitted on Darel's full library: 3,190 tagged
+    // tracks (house, drum & bass, hip-hop, R&B, pop...). For each candidate
+    // tonic the chroma is rotated to it, square-rooted and standardised (z),
+    // then scored as w . [z, 0.3 * z_i * z_j for i <= j] + offset, separately
+    // for major and minor. Trained as a 24-way logistic regression; the
+    // offsets include a +1.0 major calibration so major keys are predicted
+    // about as often as they occur in the tags (5.7% vs 6.3%).
+    // 5-fold cross-validation: 61.5% exact (MIREX 0.712), vs 58.2% for the
+    // v0.1.3 library templates on the same 3,190 tracks.
+    constexpr std::array<double, 90> trainedMajorWeights { 1.192271, -0.360359, -0.004471, -0.512911, 0.277689, 0.014130, -0.139640, 0.675330, -0.280676, 0.093876, -0.551072, -0.404168, 0.601183, -0.388100, 0.134357, -0.246521, 0.286600, -0.100155, -0.058763, 0.532270, -0.187879, 0.221609, -0.491251, -0.303350, -0.129414, -0.051172, 0.269751, -0.238194, 0.156709, 0.312872, -0.133933, 0.113580, -0.005561, 0.283783, -0.190321, -0.104162, 0.196870, 0.080329, -0.066330, -0.192974, 0.102812, -0.130232, -0.043848, -0.045140, 0.119489, -0.347117, -0.143588, -0.089721, 0.112297, -0.141647, 0.022971, 0.028162, 0.116368, 0.222176, -0.350967, -0.059648, 0.018706, 0.347550, 0.064868, -0.006004, 0.023366, -0.023019, -0.331060, -0.060059, 0.019259, 0.220627, 0.135105, -0.023149, 0.198420, -0.364426, -0.234384, 0.251666, -0.123773, 0.216367, 0.122470, -0.162742, -0.217987, 0.104449, -0.346030, 0.130381, -0.267298, -0.012779, 0.066101, 0.076359, -0.412384, 0.055304, 0.059719, 0.030494, 0.113787, -0.526112 };
+    constexpr std::array<double, 90> trainedMinorWeights { 1.013919, -0.329863, -0.083135, 0.463885, -0.440439, -0.131519, -0.263425, 0.726742, 0.006838, -0.495020, -0.162984, -0.304999, 0.746949, -0.137745, 0.199668, -0.126961, -0.282274, 0.237053, 0.057401, 0.140007, -0.357977, -0.241442, 0.062434, -0.297114, 0.282549, 0.195215, -0.293696, 0.330993, -0.147874, 0.222545, -0.204762, -0.461303, 0.409708, -0.442378, 0.246749, -0.198659, 0.339014, -0.344934, 0.168994, -0.031221, -0.402753, 0.212956, -0.334540, 0.151421, 0.044839, 0.202490, 0.104003, 0.022297, -0.177035, 0.230446, -0.257430, 0.202462, -0.122557, -0.123033, 0.087991, -0.302011, 0.141871, -0.019126, 0.390853, -0.069145, -0.053403, 0.015182, 0.112665, 0.100095, 0.471626, -0.271418, -0.209268, -0.040487, -0.141674, 0.402429, -0.173743, -0.269810, 0.086214, -0.305004, -0.053742, 0.179982, 0.305052, -0.217948, 0.056004, -0.364784, 0.188405, 0.449501, -0.159276, 0.230447, -0.091465, 0.107946, -0.092024, 0.330407, 0.414893, 0.120261 };
+    constexpr double trainedMajorOffset = 0.260842;   // includes +1.0 major calibration
+    constexpr double trainedMinorOffset = 0.739158;
+
     // Krumhansl & Kessler (1982) probe-tone ratings.
     constexpr std::array<double, 12> krumhanslMajor { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
     constexpr std::array<double, 12> krumhanslMinor { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
@@ -101,9 +115,74 @@ namespace
         double bestScore = -2.0, secondScore = -2.0;
     };
 
+    /** Trained-model features for the chroma rotated to 'tonic'. */
+    std::array<double, 90> trainedFeatures (const std::array<float, 12>& chroma, int tonic)
+    {
+        std::array<double, 12> z {};
+        double mean = 0.0;
+        for (int i = 0; i < 12; ++i)
+        {
+            z[(size_t) i] = std::sqrt (juce::jmax (0.0, (double) chroma[(size_t) ((tonic + i) % 12)]));
+            mean += z[(size_t) i];
+        }
+        mean /= 12.0;
+
+        double variance = 0.0;
+        for (auto v : z)
+            variance += (v - mean) * (v - mean);
+        const auto stdDev = std::sqrt (variance / 12.0) + 1.0e-9;
+
+        for (auto& v : z)
+            v = (v - mean) / stdDev;
+
+        std::array<double, 90> f {};
+        size_t n = 0;
+        for (auto v : z)
+            f[n++] = v;
+        for (int i = 0; i < 12; ++i)
+            for (int j = i; j < 12; ++j)
+                f[n++] = 0.3 * z[(size_t) i] * z[(size_t) j];
+
+        return f;
+    }
+
+    double dot (const std::array<double, 90>& a, const std::array<double, 90>& b)
+    {
+        double sum = 0.0;
+        for (size_t i = 0; i < a.size(); ++i)
+            sum += a[i] * b[i];
+        return sum;
+    }
+
     Ranked rankKeys (const std::array<float, 12>& rawChroma, KeyDetector::Profile profile,
                      double minorBias, double chromaPower)
     {
+        if (profile == KeyDetector::Profile::trained)
+        {
+            Ranked r;
+            auto consider = [&r] (MusicalKey key, double score)
+            {
+                if (score > r.bestScore)      { r.second = r.best; r.secondScore = r.bestScore; r.best = key; r.bestScore = score; }
+                else if (score > r.secondScore) { r.second = key; r.secondScore = score; }
+            };
+
+            // Same input the model was trained on: chroma scaled so its maximum is 1.
+            auto chroma = rawChroma;
+            const auto maxValue = *std::max_element (chroma.begin(), chroma.end());
+            if (maxValue > 0.0f)
+                for (auto& c : chroma)
+                    c /= maxValue;
+
+            for (int tonic = 0; tonic < 12; ++tonic)
+            {
+                const auto f = trainedFeatures (chroma, tonic);
+                consider (MusicalKey (tonic, MusicalKey::Mode::major), dot (trainedMajorWeights, f) + trainedMajorOffset);
+                consider (MusicalKey (tonic, MusicalKey::Mode::minor), dot (trainedMinorWeights, f) + trainedMinorOffset + minorBias);
+            }
+
+            return r;
+        }
+
         const auto* major = &krumhanslMajor;
         const auto* minor = &krumhanslMinor;
         if (profile == KeyDetector::Profile::temperley) { major = &temperleyMajor; minor = &temperleyMinor; }
@@ -156,16 +235,24 @@ KeyDetector::Result KeyDetector::classifyChroma (const std::array<float, 12>& ch
     result.key         = ranked.best;
     result.correlation = (float) ranked.bestScore;
 
-    // Margin over the runner-up. On Darel's library: margin >= 0.12 was right
-    // 77% of the time, 0.05-0.12 about 60%, below 0.05 about 40%.
-    result.confidence  = (float) juce::jlimit (0.0, 1.0, (ranked.bestScore - ranked.secondScore) / confidenceFullMargin);
+    // Margin over the runner-up, scaled to 0..1. Trained model on Darel's
+    // library (cross-validated): margin >= 1.5 (confidence >= 0.75) was right
+    // 83% of the time, 0.5-1.5 about 60%, below 0.5 about 37%.
+    const auto fullMargin = settings.profile == Profile::trained ? trainedConfidenceFullMargin : confidenceFullMargin;
+    result.confidence = (float) juce::jlimit (0.0, 1.0, (ranked.bestScore - ranked.secondScore) / fullMargin);
 
-    // For comparison in reports: the previous method (Krumhansl, no bias),
-    // or Temperley if Krumhansl is already the main one.
-    const auto alternative = settings.profile == Profile::krumhansl ? Profile::temperley : Profile::krumhansl;
-    result.alternativeKey = rankKeys (chroma, alternative, 0.0, 1.0).best;
+    // For comparison in reports: the previous release's method.
+    switch (settings.profile)
+    {
+        case Profile::trained:   result.alternativeKey = rankKeys (chroma, Profile::library, 0.15, 0.5).best;  break;
+        case Profile::library:   result.alternativeKey = rankKeys (chroma, Profile::krumhansl, 0.0, 1.0).best; break;
+        case Profile::krumhansl:
+        case Profile::temperley: result.alternativeKey = rankKeys (chroma, Profile::temperley, 0.0, 1.0).best; break;
+    }
 
-    result.valid = ranked.bestScore > 0.0;
+    // Templates are correlations (a real match is > 0); the trained model's
+    // scores have no fixed zero, so any non-silent chroma gives a key.
+    result.valid = settings.profile == Profile::trained || ranked.bestScore > 0.0;
     return result;
 }
 

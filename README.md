@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 1, analyzer (v0.1.3).**
+> **Current stage: Milestone 1, analyzer (v0.1.4).**
 > Load a track, see its waveform, get its **BPM** and **key** (standard and Camelot), preview it, and
 > write BPM/key into the file's tags. Stem separation arrives in Milestone 2.
 
@@ -29,8 +29,9 @@ To remove it, use **Windows Settings → Apps → Q Stem → Uninstall**.
 Analysis takes a few seconds and runs in the background, so your DAW keeps playing smoothly.
 
 **BPM.** Shown as a whole number when the track sits on one (almost all electronic music does).
-Tempos of 160 BPM and up are shown at half speed, so drum & bass reads **87**, not 174. If a track
-reads half or double what you want, click **½×** or **2×** (2× turns 87 into 174). Whatever you
+Tempos of 140 BPM and up are shown at half speed, matching how your library is tagged: drum & bass
+reads **87**, not 174, and trap/dubstep 70–80, not 140–160. If a track reads half or double what you
+want, click **½×** or **2×** (2× turns 87 into 174). Whatever you
 choose is what gets written to the file.
 
 **Key.** Shown in standard notation (e.g. *A minor*) with its **Camelot** code (e.g. **8A**) on a
@@ -56,12 +57,12 @@ artwork, cue points and everything else are left alone. rekordbox and Serato rea
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.1.3
+## Test checklist for v0.1.4
 
-1. **Install** v0.1.3 over the old version.
-2. Load a few drum & bass tracks: they should read around **87** (2× gives 174).
-3. Optional: run **Compare folder...** on the House folder once more. Expected: key matches about
-   60% (was 45%), BPM about 90% (was 78%).
+1. **Install** v0.1.4 over the old version.
+2. Load a few tracks you know: the key's **Confidence** line is now a good guide. "High" answers
+   matched your tags 83% of the time.
+3. Load a trap or hip-hop track around 140–150 BPM: it should read 70–75 (2× for full tempo).
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 
@@ -128,14 +129,14 @@ installer/QStem.iss         Windows installer script
 
 - *BPM*: tested on synthetic grooves from 90 to 174 BPM at 44.1 and 48 kHz. It assumes a steady
   tempo. Tracks with tempo changes get the dominant tempo.
-- *Key*: whitened semitone spectrum with overtone removal and kick-range exclusion, matched
-  against key templates **fitted to Darel's own library** (1,687 tagged tracks, 97% minor) with a
-  bias towards minor keys. In 5-fold cross-validation: 60.7% exact matches with the tags (MIREX
-  score 0.705), up from 45.4% (0.563) with textbook Krumhansl templates. Re-tune any time with
-  `tools/tune_key_templates.py` on a fresh Compare report (it includes each track's chroma).
-- *BPM*: tested on synthetic grooves from 90 to 174 BPM. 160+ BPM is reported at half speed. A
-  2:3 check fixes drum & bass reading as ~116: validated on the same library, where it fixed 80
-  tracks and made none worse. BPM agreement with the tags rises from 78% to about 90%.
+- *Key*: whitened semitone spectrum with overtone removal and kick-range exclusion, classified
+  by a model **trained on Darel's full library** (3,190 tagged tracks across house, drum & bass,
+  hip-hop, R&B and pop). 5-fold cross-validation: 61.5% exact matches with the tags (MIREX 0.712),
+  vs 58.2% for the v0.1.3 templates and 44.8% for textbook Krumhansl on the same tracks. Confidence
+  is calibrated: "High" answers matched 83% of the time. Retrain from any new Compare report with
+  `tools/train_key_model.py` (`tools/tune_key_templates.py` compares template methods).
+- *BPM*: 140+ BPM is reported at half speed (best agreement with the library's tags: 89.9%). A
+  2:3 check fixes drum & bass reading as ~116 (80 tracks fixed, none made worse).
 - Synthetic tests only prove the code is correct. Real-world accuracy comes from **Compare folder**.
 
 **Releasing a new version:** bump `project(QStem VERSION x.y.z)` in `CMakeLists.txt` and merge to
