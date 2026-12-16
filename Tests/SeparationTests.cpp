@@ -485,11 +485,22 @@ public:
         dir.createDirectory();
         setEnv ("QSTEM_SETTINGS_DIR", dir.getFullPathName());
 
-        beginTest ("CPU (safe) is the default, and the choice is remembered");
-        expect (getProcessor() == Processor::cpu);
+        beginTest ("CPU (full) is the default, and the choice is remembered");
+        expect (getProcessor() == Processor::cpuFull);
+        setProcessor (Processor::cpuLight);
+        expect (getProcessor() == Processor::cpuLight);
         setProcessor (Processor::gpu);
         expect (getProcessor() == Processor::gpu);
-        expect (cpuThreads() >= 1 && cpuThreads() <= 8);
+
+        beginTest ("CPU (full) uses every physical core, light about half");
+        const auto cores = juce::SystemStats::getNumPhysicalCpus();
+        expectEquals (cpuThreads (Processor::cpuFull), juce::jlimit (1, 16, cores));
+        expect (cpuThreads (Processor::cpuLight) >= 1 && cpuThreads (Processor::cpuLight) <= juce::jmax (1, cores / 2));
+
+        beginTest ("v0.2.1's saved \"cpu\" setting means CPU (full)");
+        dir.getChildFile ("Separation.settings").replaceWithText ("<QStemSeparation processor=\"cpu\"/>");
+        expect (getProcessor() == Processor::cpuFull);
+        setProcessor (Processor::gpu);
 
         beginTest ("Our own GPU run in progress is not mistaken for a crash");
         markGpuWorkStarted ("separating on the GPU");
@@ -507,8 +518,10 @@ public:
 
         beginTest ("A GPU run from a Q Stem that's gone switches to CPU and keeps its log");
         writeMarker (dir, 0x7ffffff0, juce::Time::currentTimeMillis() / 1000.0 - 3600.0);
+        expect (! gpuHasFailedBefore());
         expect (checkForGpuCrash());
-        expect (getProcessor() == Processor::cpu);
+        expect (getProcessor() == Processor::cpuFull);
+        expect (gpuHasFailedBefore());   // choosing GPU again will ask first
         expect (getCrashNotice().contains ("loading the model onto the GPU"));
         expect (crashLogFile().loadFileAsString().contains ("Creating the DirectML (GPU) session"));
         expectEquals (dir.getChildFile ("Running").getNumberOfChildFiles (juce::File::findFiles), 0);
@@ -524,12 +537,18 @@ public:
         xml->setAttribute ("boot", xml->getDoubleAttribute ("boot") - 86400.0);
         xml->writeTo (marker);
         expect (checkForGpuCrash());
-        expect (getProcessor() == Processor::cpu);
+        expect (getProcessor() == Processor::cpuFull);
         expect (getCrashNotice().contains ("the PC restarted"));
+
+        beginTest ("A completed GPU run clears the GPU warning");
+        noteGpuRunCompleted();
+        expect (! gpuHasFailedBefore());
 
         beginTest ("QSTEM_PROCESSOR overrides the setting (for testing)");
         setEnv ("QSTEM_PROCESSOR", "gpu");
         expect (getProcessor() == Processor::gpu);
+        setEnv ("QSTEM_PROCESSOR", "cpu-light");
+        expect (getProcessor() == Processor::cpuLight);
         setEnv ("QSTEM_PROCESSOR", {});
 
         setEnv ("QSTEM_SETTINGS_DIR", {});

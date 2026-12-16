@@ -126,18 +126,32 @@ namespace SeparationSafety
     }
 
     //==========================================================================
+    namespace
+    {
+        // Stored values. "cpu" was v0.2.1's only CPU choice; it now means full.
+        Processor parseProcessor (const juce::String& value)
+        {
+            if (value.equalsIgnoreCase ("gpu"))        return Processor::gpu;
+            if (value.equalsIgnoreCase ("cpu-light"))  return Processor::cpuLight;
+            return Processor::cpuFull;
+        }
+    }
+
     Processor getProcessor()
     {
         if (const auto forced = juce::SystemStats::getEnvironmentVariable ("QSTEM_PROCESSOR", {}); forced.isNotEmpty())
-            return forced.equalsIgnoreCase ("gpu") ? Processor::gpu : Processor::cpu;
+            return parseProcessor (forced);
 
-        return readSetting ("processor", "cpu") == "gpu" ? Processor::gpu : Processor::cpu;
+        return parseProcessor (readSetting ("processor", "cpu"));
     }
 
     void setProcessor (Processor p)
     {
-        writeSetting ("processor", p == Processor::gpu ? "gpu" : "cpu");
+        writeSetting ("processor", p == Processor::gpu ? "gpu" : (p == Processor::cpuLight ? "cpu-light" : "cpu"));
     }
+
+    bool gpuHasFailedBefore()    { return readSetting ("gpuFailed") == "1"; }
+    void noteGpuRunCompleted()   { if (gpuHasFailedBefore()) writeSetting ("gpuFailed", {}); }
 
     juce::String getCrashNotice()        { return readSetting ("crashNotice"); }
     void clearCrashNotice()              { writeSetting ("crashNotice", {}); }
@@ -177,10 +191,11 @@ namespace SeparationSafety
         if (logFile().existsAsFile())
             logFile().copyFileTo (crashLogFile());
 
-        setProcessor (Processor::cpu);
+        setProcessor (Processor::cpuFull);
+        writeSetting ("gpuFailed", "1");
         writeSetting ("crashNotice",
                       "Last GPU run (" + when + ") stopped during " + step
-                      + ". Switched to CPU (safe). Click Log for details.");
+                      + ". Switched to CPU. Click Log for details.");
         return true;
     }
 
@@ -203,12 +218,14 @@ namespace SeparationSafety
         markerForThisProcess().deleteFile();
     }
 
-    int cpuThreads()
+    int cpuThreads (Processor p)
     {
         if (const auto forced = juce::SystemStats::getEnvironmentVariable ("QSTEM_CPU_THREADS", {}).getIntValue(); forced > 0)
             return juce::jlimit (1, 64, forced);
 
-        return juce::jlimit (1, 8, juce::SystemStats::getNumPhysicalCpus() / 2);
+        const auto cores = juce::jmax (1, juce::SystemStats::getNumPhysicalCpus());
+        return p == Processor::cpuFull ? juce::jmin (16, cores)
+                                       : juce::jlimit (1, 8, cores / 2);
     }
 
     //==========================================================================

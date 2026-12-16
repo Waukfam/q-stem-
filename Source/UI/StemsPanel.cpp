@@ -8,6 +8,27 @@ using SepStage = TrackSession::Separation::Stage;
 
 namespace
 {
+    int idForProcessor (SeparationSafety::Processor p)
+    {
+        switch (p)
+        {
+            case SeparationSafety::Processor::cpuFull:  return 1;
+            case SeparationSafety::Processor::cpuLight: return 2;
+            case SeparationSafety::Processor::gpu:      return 3;
+        }
+        return 1;
+    }
+
+    SeparationSafety::Processor processorForId (int id)
+    {
+        return id == 3 ? SeparationSafety::Processor::gpu
+             : id == 2 ? SeparationSafety::Processor::cpuLight
+                       : SeparationSafety::Processor::cpuFull;
+    }
+}
+
+namespace
+{
     constexpr int headerHeight = 44;
     constexpr int laneGap = 6;
     constexpr int labelWidth = 74;
@@ -94,17 +115,44 @@ StemsPanel::StemsPanel (TrackSession& s) : session (s)
     addChildComponent (folderButton);
 
     processorBox.setTitle ("Processor");
-    processorBox.addItem ("CPU (safe)", 1);
-    processorBox.addItem ("GPU (fast)", 2);
-    processorBox.setTooltip ("CPU (safe): slower, uses half your CPU cores, can't stress the graphics card.\n"
-                             "GPU (fast): uses the graphics card (DirectML). If a GPU run ever stops your PC, "
-                             "Q Stem switches back to CPU by itself.");
-    processorBox.setSelectedId (SeparationSafety::getProcessor() == SeparationSafety::Processor::gpu ? 2 : 1,
-                                juce::dontSendNotification);
+    processorBox.addItem ("CPU (full)",  idForProcessor (SeparationSafety::Processor::cpuFull));
+    processorBox.addItem ("CPU (light)", idForProcessor (SeparationSafety::Processor::cpuLight));
+    processorBox.addItem ("GPU (fast)",  idForProcessor (SeparationSafety::Processor::gpu));
+    processorBox.setTooltip ("CPU (full): all your processor cores. Fastest safe choice.\n"
+                             "CPU (light): half the cores, so a DAW playing at the same time stays smooth.\n"
+                             "GPU (fast): the graphics card. Needs a power supply that can handle it at full load. "
+                             "If a GPU run ever stops your PC, Q Stem switches back to CPU by itself.");
+    processorBox.setSelectedId (idForProcessor (SeparationSafety::getProcessor()), juce::dontSendNotification);
     processorBox.onChange = [this]
     {
-        SeparationSafety::setProcessor (processorBox.getSelectedId() == 2 ? SeparationSafety::Processor::gpu
-                                                                          : SeparationSafety::Processor::cpu);
+        const auto chosen = processorForId (processorBox.getSelectedId());
+
+        if (chosen == SeparationSafety::Processor::gpu && SeparationSafety::gpuHasFailedBefore())
+        {
+            // The GPU has restarted this PC before: make that a deliberate choice.
+            auto options = juce::MessageBoxOptions()
+                               .withIconType (juce::MessageBoxIconType::WarningIcon)
+                               .withTitle ("Use the graphics card?")
+                               .withMessage ("A GPU run has restarted this PC before (most likely the power supply "
+                                             "couldn't handle the graphics card at full load).\n\n"
+                                             "Only switch to GPU if the power supply has been upgraded. "
+                                             "Save your work in other programs first.")
+                               .withButton ("Use GPU", 1)
+                               .withButton ("Stay on CPU", 0)
+                               .withAssociatedComponent (this);
+
+            juce::AlertWindow::showAsync (options, [safe = juce::Component::SafePointer<StemsPanel> (this)] (int button)
+            {
+                if (safe == nullptr)
+                    return;
+                if (button == 1)
+                    SeparationSafety::setProcessor (SeparationSafety::Processor::gpu);
+                safe->refresh();   // re-reads the setting: back to CPU if cancelled
+            });
+            return;
+        }
+
+        SeparationSafety::setProcessor (chosen);
         SeparationSafety::clearCrashNotice();
         refresh();
     };
@@ -202,8 +250,7 @@ void StemsPanel::refresh()
     if (! running)
     {
         // Another Q Stem (or a crash check) may have changed the shared setting.
-        processorBox.setSelectedId (SeparationSafety::getProcessor() == SeparationSafety::Processor::gpu ? 2 : 1,
-                                    juce::dontSendNotification);
+        processorBox.setSelectedId (idForProcessor (SeparationSafety::getProcessor()), juce::dontSendNotification);
         crashNotice = SeparationSafety::getCrashNotice();
     }
     separateButton.setButtonText (hasStems ? "Separate again" : "Separate stems");
@@ -274,8 +321,21 @@ juce::String StemsPanel::statusText() const
         case SepStage::loadingModel:
             return "Loading the separation model" + juce::String (sep.device.isNotEmpty() ? " on " + sep.device : juce::String()) + "...";
         case SepStage::separating:
-            return "Separating on " + sep.device + (sep.gpuNote.isNotEmpty() ? " (GPU unavailable)" : "")
-                   + "...  " + juce::String (juce::roundToInt (sep.progress * 100.0f)) + "%";
+        {
+            auto text = "Separating on " + sep.device + (sep.gpuNote.isNotEmpty() ? " (GPU unavailable)" : "")
+                        + "...  " + juce::String (juce::roundToInt (sep.progress * 100.0f)) + "%";
+
+            // Time left, once there's enough to go on (a few segments in).
+            if (sep.progress >= 0.05f && sep.startedMs > 0.0)
+            {
+                const auto elapsed = (juce::Time::getMillisecondCounterHiRes() - sep.startedMs) / 1000.0;
+                const auto left = juce::roundToInt (elapsed * (1.0 - sep.progress) / sep.progress);
+                text << "  ·  about " << (left >= 60 ? juce::String (left / 60) + ":" + juce::String (left % 60).paddedLeft ('0', 2)
+                                                     : juce::String (juce::jmax (1, left)) + " s")
+                     << " left";
+            }
+            return text;
+        }
         case SepStage::saving:
             return "Saving stems...";
         case SepStage::done:
