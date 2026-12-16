@@ -124,6 +124,20 @@ set(QSTEM_ANALYSIS_SOURCES
     Source/Analysis/KeyDetector.cpp
     Source/Analysis/TrackAnalyzer.cpp)
 
+# Stem separation (Demucs via ONNX Runtime), shared by the plugin and the tests.
+set(QSTEM_SEPARATION_SOURCES
+    Source/Separation/DemucsSpectrogram.cpp
+    Source/Separation/OnnxEngine.cpp
+    Source/Separation/StemSeparator.cpp)
+
+# ONNX Runtime headers (the library itself is loaded at run time, never
+# linked). CI points this at the DirectML NuGet package's include folder, so
+# the headers always match the runtime that ships in the installer.
+set(QSTEM_ORT_INCLUDE_DIR "" CACHE PATH "Folder containing onnxruntime_cxx_api.h (and dml_provider_factory.h on Windows)")
+if(NOT QSTEM_ORT_INCLUDE_DIR)
+    message(FATAL_ERROR "Set QSTEM_ORT_INCLUDE_DIR to the ONNX Runtime headers (see .github/workflows/build.yml)")
+endif()
+
 # File loading + tag reading/writing + batch comparison, shared by the plugin and the tests.
 set(QSTEM_IO_SOURCES
     Source/IO/AudioFileLoader.cpp
@@ -134,6 +148,7 @@ target_sources(QStem
     PRIVATE
         ${QSTEM_ANALYSIS_SOURCES}
         ${QSTEM_IO_SOURCES}
+        ${QSTEM_SEPARATION_SOURCES}
         Source/Engine/TrackSession.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
@@ -143,7 +158,7 @@ target_sources(QStem
         Source/UI/AnalysisCards.cpp)
 
 target_include_directories(QStem PRIVATE Source)
-target_include_directories(QStem SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS})
+target_include_directories(QStem SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}")
 
 target_compile_definitions(QStem
     PUBLIC
@@ -158,6 +173,7 @@ target_link_libraries(QStem
         juce::juce_audio_utils
         juce::juce_dsp
         tag
+        ${CMAKE_DL_LIBS}
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
@@ -177,12 +193,14 @@ if(QSTEM_BUILD_TESTS)
         PRIVATE
             ${QSTEM_ANALYSIS_SOURCES}
             ${QSTEM_IO_SOURCES}
+            ${QSTEM_SEPARATION_SOURCES}
             Tests/AnalysisTests.cpp
             Tests/FileTests.cpp
-            Tests/KeyTemplateParity.cpp)
+            Tests/KeyTemplateParity.cpp
+            Tests/SeparationTests.cpp)
 
     target_include_directories(QStemTests PRIVATE Source Tests)
-    target_include_directories(QStemTests SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS})
+    target_include_directories(QStemTests SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}")
 
     target_compile_definitions(QStemTests
         PRIVATE
@@ -199,6 +217,7 @@ if(QSTEM_BUILD_TESTS)
             juce::juce_events
             juce::juce_dsp
             tag
+            ${CMAKE_DL_LIBS}
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_warning_flags)
