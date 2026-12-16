@@ -5,6 +5,10 @@
 #include "IO/AudioFileLoader.h"
 #include "IO/TagIO.h"
 #include "Engine/BatchCompare.h"
+#include "Engine/PreviewSource.h"
+#include "Separation/StemSeparator.h"
+
+class OnnxEngine;
 
 /**
     TrackSession
@@ -55,6 +59,30 @@ public:
         double                bpmMultiplier = 1.0;   // 0.5, 1 or 2 (half/double-time)
     };
 
+    /** Stem separation of the loaded track. */
+    struct Separation
+    {
+        enum class Stage { none, loadingModel, separating, saving, done, failed, cancelled };
+
+        Stage        stage = Stage::none;
+        float        progress = 0.0f;            // 0..1 while separating
+        juce::String device;                     // "GPU (DirectML)" or "CPU"
+        juce::String gpuNote;                    // why not on the GPU, if on the CPU
+        juce::String error;
+        double       seconds = 0.0;              // separation time, excluding saving
+        juce::StringArray names;                 // drums, bass, other, vocals
+        juce::Array<juce::File> files;           // saved stems, same order as names
+        juce::File   folder;
+        bool         savedAsFloat = false;
+        std::vector<std::shared_ptr<const Overview>> overviews;
+
+        bool isRunning() const noexcept
+        {
+            return stage == Stage::loadingModel || stage == Stage::separating || stage == Stage::saving;
+        }
+        bool hasStems() const noexcept           { return stage == Stage::done && ! files.isEmpty(); }
+    };
+
     TrackSession();
     ~TrackSession() override;
 
@@ -72,6 +100,20 @@ public:
 
     /** Writes the displayed BPM + detected key into the file's tags. */
     juce::Result writeTagsToFile();
+
+    //==========================================================================
+    // Stem separation
+    const Separation& getSeparation() const noexcept { return separation; }
+
+    /** Separates the loaded track into stems and saves them as WAV files. */
+    void startSeparation();
+    void cancelSeparation();
+
+    /** Preview: mute / solo individual stems (only after separation). */
+    void setStemMuted (int index, bool);
+    void setStemSoloed (int index, bool);
+    bool isStemMuted (int index) const noexcept;
+    bool isStemSoloed (int index) const noexcept;
 
     //==========================================================================
     // Preview playback
@@ -111,6 +153,14 @@ private:
     void applyFailure (int generation, juce::String error);
     void updatePersistedState();
 
+    struct Separated;
+    void applySeparationProgress (int generation, Separation::Stage, float progress, juce::String device);
+    void applySeparation (int generation, std::shared_ptr<Separated>);
+    void applySeparationFailure (int generation, juce::String error, bool cancelled);
+    void writeTagsToStems();
+    void updatePreviewMix();
+    void resetSeparation();
+
     State state;
     int generation = 0;
     TagIO::KeyNotation keyNotation = TagIO::KeyNotation::standard;
@@ -118,7 +168,7 @@ private:
 
     // Audio for playback, kept alive while the transport uses it.
     std::shared_ptr<juce::AudioBuffer<float>> audio;
-    std::unique_ptr<juce::MemoryAudioSource> memorySource;
+    std::unique_ptr<PreviewSource> memorySource;
     juce::AudioTransportSource transport;
     bool prepared = false;
     double hostSampleRate = 44100.0;
@@ -129,6 +179,16 @@ private:
     juce::ValueTree persisted;
 
     juce::ThreadPool pool { juce::ThreadPoolOptions{}.withThreadName ("Q Stem analysis").withNumberOfThreads (1) };
+
+    // Separation runs on its own thread so analysis isn't held up by it.
+    // The engine (model loaded on the GPU) is created on first use and kept.
+    Separation separation;
+    std::shared_ptr<const PreviewSource::StemAudio> stemAudio;
+    std::array<bool, PreviewSource::maxStems> stemMuted {}, stemSoloed {};
+    std::shared_ptr<OnnxEngine> engine;
+    std::shared_ptr<std::atomic<bool>> separationAbort;
+    int separationCounter = 0, separationGeneration = -1;   // like 'generation', for separation results
+    juce::ThreadPool separationPool { juce::ThreadPoolOptions{}.withThreadName ("Q Stem separation").withNumberOfThreads (1) };
     BatchCompare batch;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (TrackSession)

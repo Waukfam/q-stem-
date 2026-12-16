@@ -3,9 +3,9 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 1, analyzer (v0.1.4).**
-> Load a track, see its waveform, get its **BPM** and **key** (standard and Camelot), preview it, and
-> write BPM/key into the file's tags. Stem separation arrives in Milestone 2.
+> **Current stage: Milestone 2, stem separation (v0.2.0).**
+> Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
+> your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
 ---
 
@@ -19,6 +19,8 @@ Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **stand
 4. Click through the installer. It puts:
    - the plugin at `C:\Program Files\Common Files\VST3\Q Stem.vst3`
    - the standalone app at `C:\Program Files\Q Stem\Q Stem.exe` (plus a Start menu shortcut)
+   - the separation model and GPU runtime in `C:\Program Files\Q Stem\Models` and `\Runtime`
+     (that's why the installer is around 150 MB; the plugin uses the same copy)
 
 To update later, run the newer installer. It replaces the old version in place.
 To remove it, use **Windows Settings → Apps → Q Stem → Uninstall**.
@@ -52,17 +54,43 @@ Serato...) and whether they agree with Q Stem. **Write to file** saves Q Stem's 
 file. You choose standard (`Am`) or Camelot (`8A`) notation. Only those two tags change; audio,
 artwork, cue points and everything else are left alone. rekordbox and Serato read these tags.
 
+**Stems.** Click **Separate stems** in the Stems panel. Q Stem splits the track into **Vocals,
+Drums, Bass and Other** using the HTDemucs model on your graphics card (DirectML, so AMD cards
+like the RX 5600 XT work). The first run after opening Q Stem takes a few extra seconds while the
+model loads onto the GPU. The status line shows progress and, when done, how long it took and
+whether it ran on the **GPU** or the **CPU** (if the GPU can't be used it falls back to the CPU
+automatically; hover the status line to see why).
+
+- Stems are saved straight away as **24-bit WAV** in **Desktop › Q Stem › *track name***, named
+  `Track - Vocals.wav` and so on. Same sample rate and exact same length as the original, so they
+  line up perfectly when dropped at the start of a track. They carry the track's BPM and key tags.
+  (If a stem peaks above 0 dBFS, all four are saved as 32-bit float instead, so nothing clips.)
+- **M** mutes and **S** solos a stem in the preview. With nothing muted or soloed you hear the
+  original file itself.
+- **Drag** a stem's handle onto a Studio Pro track (or empty space in the arrange view for a new
+  track, or a folder). **Drag all** drops all four at once. **Open folder** shows them in Explorer.
+- Separating the same track again replaces its stems. If one is open in another program, the new
+  file gets a number instead.
+
 **Compare folder... (accuracy check).** Pick a folder of tracks that already have BPM/key tags
 (e.g. analysed by Mixed In Key). Q Stem analyses every track (subfolders included) **without
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.1.4
+## Test checklist for v0.2.0
 
-1. **Install** v0.1.4 over the old version.
-2. Load a few tracks you know: the key's **Confidence** line is now a good guide. "High" answers
-   matched your tags 83% of the time.
-3. Load a trap or hip-hop track around 140–150 BPM: it should read 70–75 (2× for full tempo).
+1. **Install** v0.2.0 over the old version (bigger download this time: the model is included).
+2. **Speed test (the main goal):** open a ~4-minute track in the **standalone app**, click
+   **Separate stems**, and note the time and device in the status line ("Done in … s on GPU
+   (DirectML)"). Run it twice: the second run shows the speed without the model loading time.
+   Target: under 60 s.
+3. **Quality:** solo **Vocals** and listen through a busy chorus, then **Drums** and **Bass**.
+4. **Drag to DAW:** in Studio Pro, drag **Drag all** into an empty song. Four tracks should appear,
+   lined up with the original when it's placed at the same start.
+5. **Plugin:** do steps 2–4 inside Studio Pro with Q Stem on a track, and check the DAW still plays
+   smoothly while separating.
+
+Send back: the "Done in …" line for a 4-minute track, and anything that sounds off.
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 
@@ -71,9 +99,9 @@ If anything goes wrong, send a screenshot and the version line from the bottom-r
 | Milestone | What you get |
 |---|---|
 | M0 · Build pipeline ✓ | Installer; plugin loads in Studio Pro; audio passes through |
-| **M1 · Analyzer** ← *you are here* | Load WAV/AIFF/FLAC/MP3; waveform; BPM + key (standard and Camelot); write tags; folder accuracy check |
-| M2 · Separation engine | 4 stems (vocals, drums, bass, other) on the GPU; speed test on the RX 5600 XT |
-| M3 · RX-style workspace | Stem lanes, solo/mute, drag stems into Studio Pro tracks, export WAV/AIFF/FLAC/MP3 |
+| M1 · Analyzer ✓ | Load WAV/AIFF/FLAC/MP3; waveform; BPM + key (standard and Camelot); write tags; folder accuracy check |
+| **M2 · Separation engine** ← *you are here* | 4 stems on the GPU; stem lanes with solo/mute; drag stems into Studio Pro; 24-bit WAV; speed test on the RX 5600 XT |
+| M3 · RX-style workspace | Stem gain, export choices (WAV/AIFF/FLAC/MP3, bit depth, destination incl. cloud folders), spectrogram, shortcuts |
 | M4 · ARA2 in Studio Pro | Drop Q Stem on an audio event and separate it in place |
 | M5 · Best mode + extras | Highest-quality separation mode, rekordbox export, polish |
 
@@ -82,24 +110,35 @@ If anything goes wrong, send a screenshot and the version line from the bottom-r
 ## For developers
 
 **Stack:** C++20 · [JUCE 9.0.7](https://juce.com) and [TagLib 2.3.2](https://taglib.org) (both fetched
-automatically by CMake) · CMake ≥ 3.22 · Inno Setup 6 for the installer.
+automatically by CMake) · [ONNX Runtime](https://onnxruntime.ai) 1.24.4 with DirectML (NuGet),
+loaded at run time · [HTDemucs](https://github.com/facebookresearch/demucs) exported to ONNX ·
+CMake ≥ 3.22 · Inno Setup 6 for the installer.
 
-**How builds happen:** `.github/workflows/build.yml` runs on every push on a Windows runner:
-configure → build Release → run unit tests → verify outputs → build the installer → upload it to the run.
+**How builds happen:** `.github/workflows/build.yml` runs on every push:
+1. *model* (Linux): exports HTDemucs to `htdemucs.onnx` with `tools/export_htdemucs_onnx.py` and
+   checks the ONNX model plus Q Stem's STFT against the full PyTorch model. Cached until the script
+   or `tools/model-requirements.txt` changes.
+2. *windows*: downloads ONNX Runtime DirectML + DirectML from NuGet → configure → build Release →
+   unit tests (including the real model on the bundled runtime, CPU) → installer → upload.
 A push to `main` whose version (in `CMakeLists.txt`) hasn't been released yet also publishes a
 GitHub Release `vX.Y.Z` with the installer attached.
 
 **Build locally on Windows** (Visual Studio 2022 or newer with "Desktop development with C++"):
 
 ```powershell
-cmake -B build -A x64
+# ONNX Runtime headers + DLLs: unzip the Microsoft.ML.OnnxRuntime.DirectML and Microsoft.AI.DirectML
+# NuGet packages (see the workflow), then:
+cmake -B build -A x64 -DQSTEM_ORT_INCLUDE_DIR=<package>\build\native\include
 cmake --build build --config Release
-# Optional installer:
-iscc /DAppVersion=0.0.1 /DArtefactsDir=build\QStem_artefacts\Release installer\QStem.iss
+# Optional installer (bundle\Runtime: onnxruntime.dll + DirectML.dll; bundle\Models: htdemucs.onnx):
+iscc /DAppVersion=0.0.1 /DArtefactsDir=build\QStem_artefacts\Release /DBundleDir=bundle installer\QStem.iss
 ```
 
 Use `-DQSTEM_JUCE_DIR=...` / `-DQSTEM_TAGLIB_DIR=...` to build against local checkouts instead of
 downloading them. Run the tests with `ctest --test-dir build -C Release --output-on-failure`.
+Environment variables: `QSTEM_ORT_LIBRARY` (runtime library), `QSTEM_MODEL_DIR` (folder with
+`htdemucs.onnx`), `QSTEM_STEMS_DIR` (where stems are saved), and `QSTEM_REAL_MODEL` (enables the
+real-model test).
 
 **Layout**
 
@@ -116,10 +155,19 @@ Source/
   IO/
     AudioFileLoader.*       WAV/AIFF/FLAC/MP3 decoding (always to stereo)
     TagIO.*                 BPM/key tag read/write (ID3v2 TBPM/TKEY, FLAC BPM/INITIALKEY)
+    StemExporter.*          Saves stems as WAV (temp file + move, float if they'd clip)
+  Separation/
+    DemucsSpectrogram.*     Demucs's exact STFT/iSTFT (padding, scaling), outside the network
+    OnnxEngine.*            Loads ONNX Runtime at run time; DirectML GPU with CPU fallback
+    StemSeparator.*         Demucs apply_model: normalise, 7.8 s segments, 25% overlap, blend; resampler
   Engine/
-    TrackSession.*          The loaded track: background load/analysis, preview transport
+    TrackSession.*          The loaded track: background load/analysis/separation, preview transport
+    PreviewSource.*         Preview playback: original, or the audible stems (mute/solo, ramped)
     BatchCompare.*          Folder analysis vs existing tags, CSV report
-  UI/                       Theme, look-and-feel, waveform, result cards, meters
+  UI/                       Theme, look-and-feel, waveform, stems panel, result cards, meters
+tools/
+  export_htdemucs_onnx.py   HTDemucs → ONNX export + check against PyTorch (--tiny: test model)
+  train_key_model.py        Retrains the key model from a Compare report
 Tests/                      Unit tests (synthetic music with known BPM/key, file + tag round-trips)
 installer/QStem.iss         Windows installer script
 .github/workflows/          Automated Windows build, tests and release
@@ -139,9 +187,21 @@ installer/QStem.iss         Windows installer script
   2:3 check fixes drum & bass reading as ~116 (80 tracks fixed, none made worse).
 - Synthetic tests only prove the code is correct. Real-world accuracy comes from **Compare folder**.
 
+**How separation works**
+
+- The network is HTDemucs (4 stems, the standard Demucs v4 model). Its STFT and inverse STFT stay
+  outside the ONNX graph (DirectML-friendly) and are reimplemented in C++ to match PyTorch exactly.
+- `StemSeparator` reproduces `demucs.apply.apply_model` (shifts = 0): same normalisation, 7.8 s
+  segments with 25% overlap and triangular blending. A unit test runs a small random-weight HTDemucs
+  through the whole C++ pipeline and matches PyTorch's own output to about 1e-5 of full scale.
+- CI also runs the real exported model on the Windows runner's CPU and checks the stems add back
+  up to the mix.
+
 **Releasing a new version:** bump `project(QStem VERSION x.y.z)` in `CMakeLists.txt` and merge to
 `main`. The workflow publishes `vx.y.z` automatically.
 
 **Licensing note:** JUCE is dual-licensed (AGPLv3 or the JUCE commercial licence). TagLib is used
 under the MPL 1.1. Fine for personal and private use. Before any public or paid release, review the
-JUCE licence, the separation-model licences, and add code signing.
+JUCE licence, the separation-model licences, and add code signing. ONNX Runtime is MIT-licensed;
+DirectML is redistributed under Microsoft's DirectML licence (both included in `Runtime\`). The
+HTDemucs code and weights are MIT-licensed (facebookresearch/demucs).

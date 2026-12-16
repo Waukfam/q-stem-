@@ -7,7 +7,8 @@ using Stage = TrackSession::Stage;
 namespace
 {
     constexpr int defaultWidth  = 1040;
-    constexpr int defaultHeight = 680;
+    constexpr int defaultHeight = 900;
+    constexpr int stemsHeight   = 250;
     constexpr int padding       = 20;
     constexpr int headerHeight  = 64;
     constexpr int footerHeight  = 36;
@@ -103,6 +104,7 @@ QStemEditor::QStemEditor (QStemProcessor& p)
     addAndMakeVisible (bpmCard);
     addAndMakeVisible (keyCard);
     addAndMakeVisible (tagsCard);
+    addAndMakeVisible (stemsPanel);
 
     session.addChangeListener (this);
     session.getBatchCompare().addChangeListener (this);
@@ -112,7 +114,7 @@ QStemEditor::QStemEditor (QStemProcessor& p)
     setWantsKeyboardFocus (isStandalone());
 
     setResizable (true, true);
-    setResizeLimits (900, 600, 2000, 1400);
+    setResizeLimits (900, 800, 2400, 1600);
     setSize (defaultWidth, defaultHeight);
 
     refreshFromSession();
@@ -152,6 +154,7 @@ void QStemEditor::refreshFromSession()
     bpmCard.update (state, session.getDisplayBpm());
     keyCard.update (state);
     tagsCard.update (state, session.getDisplayBpm(), session.getKeyNotation());
+    stemsPanel.refresh();
 
     const auto& batch = session.getBatchCompare().getProgress();
     cancelBatchButton.setVisible (batch.running);
@@ -172,6 +175,7 @@ void QStemEditor::timerCallback()
 
     const auto position = session.getPositionSeconds();
     waveform.setPlayheadSeconds (position);
+    stemsPanel.setPlayheadSeconds (position);
 
     const auto& state = session.getState();
     const auto timeText = state.lengthSeconds > 0.0 ? formatTime (position) + " / " + formatTime (state.lengthSeconds)
@@ -562,6 +566,10 @@ void QStemEditor::resized()
     keyCard.setBounds (cards.removeFromLeft (cardWidth));
     cards.removeFromLeft (gap);
     tagsCard.setBounds (cards);
+
+    // Stems panel, between the track and the cards
+    stemsPanel.setBounds (area.removeFromBottom (stemsHeight));
+    area.removeFromBottom (gap);
 
     // Track panel
     trackArea = area;

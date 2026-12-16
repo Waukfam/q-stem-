@@ -40,6 +40,7 @@ public:
     bool isLoaded() const noexcept;
     const ModelInfo& getModelInfo() const noexcept;
     juce::String getDeviceName() const;          // "GPU (DirectML)" or "CPU"
+    juce::String getGpuNote() const;             // why the GPU isn't being used (empty if it is)
     bool isUsingGpu() const noexcept;
 
     /** One segment through the network. 'mix' is [2, segment], 'mag' is

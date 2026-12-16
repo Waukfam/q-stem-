@@ -1,4 +1,6 @@
 #include "TrackSession.h"
+#include "IO/StemExporter.h"
+#include "Separation/OnnxEngine.h"
 
 namespace
 {
@@ -71,6 +73,17 @@ struct TrackSession::Loaded
     std::shared_ptr<const Overview> overview;
 };
 
+struct TrackSession::Separated
+{
+    std::shared_ptr<PreviewSource::StemAudio> audio;
+    juce::StringArray names;
+    StemExporter::Result saved;
+    juce::File folder;
+    double seconds = 0.0;
+    juce::String device;
+    std::vector<std::shared_ptr<const Overview>> overviews;
+};
+
 //==============================================================================
 TrackSession::TrackSession()
 {
@@ -79,6 +92,9 @@ TrackSession::TrackSession()
 
 TrackSession::~TrackSession()
 {
+    if (separationAbort != nullptr)
+        *separationAbort = true;
+    separationPool.removeAllJobs (true, 30000);
     pool.removeAllJobs (true, 10000);
     transport.setSource (nullptr);
 }
@@ -94,6 +110,7 @@ void TrackSession::loadFile (const juce::File& file)
     transport.setSource (nullptr);
     memorySource.reset();
     audio.reset();
+    resetSeparation();
 
     state = {};
     state.stage = Stage::loading;
@@ -115,6 +132,7 @@ void TrackSession::clear()
     transport.setSource (nullptr);
     memorySource.reset();
     audio.reset();
+    resetSeparation();
 
     state = {};
     updatePersistedState();
@@ -182,7 +200,7 @@ void TrackSession::applyLoaded (int thisGeneration, std::shared_ptr<Loaded> load
         return;
 
     // Swap in the new source before releasing the old audio it may point to.
-    auto newSource = std::make_unique<juce::MemoryAudioSource> (*loaded->audio, false, false);
+    auto newSource = std::make_unique<PreviewSource> (loaded->audio);
     transport.setSource (newSource.get(), 0, nullptr, loaded->sampleRate, 2);
     memorySource = std::move (newSource);
     audio = loaded->audio;
@@ -207,6 +225,7 @@ void TrackSession::applyAnalysis (int thisGeneration, TrackAnalyzer::Result anal
     state.analysis = std::move (analysis);
     state.fileTags = std::move (tags);
     state.stage = Stage::ready;
+    writeTagsToStems();   // if separation finished first
     sendChangeMessage();
 }
 
@@ -218,6 +237,253 @@ void TrackSession::applyFailure (int thisGeneration, juce::String error)
     state.stage = Stage::failed;
     state.error = std::move (error);
     sendChangeMessage();
+}
+
+//==============================================================================
+void TrackSession::startSeparation()
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+
+    if (audio == nullptr || separation.isRunning())
+        return;
+
+    if (separationAbort != nullptr)
+        *separationAbort = true;   // a cancelled job may still be finishing a segment
+
+    const auto thisGeneration = ++separationCounter;
+    separationGeneration = thisGeneration;
+
+    auto abortFlag = std::make_shared<std::atomic<bool>> (false);
+    separationAbort = abortFlag;
+
+    if (engine == nullptr)
+        engine = std::make_shared<OnnxEngine>();
+
+    // Clear any previous stems from the preview before starting again.
+    if (memorySource != nullptr)
+        memorySource->setStems (nullptr);
+    stemAudio.reset();
+
+    separation = {};
+    separation.stage = Separation::Stage::loadingModel;
+    separation.device = engine->isLoaded() ? engine->getDeviceName() : juce::String();
+    updatePreviewMix();
+    sendChangeMessage();
+
+    juce::WeakReference<TrackSession> weakThis (this);
+    auto mix = audio;
+    const auto sampleRate = state.sampleRate;
+    const auto track = state.file;
+    const auto eng = engine;
+
+    separationPool.addJob (new Job ([weakThis, thisGeneration, mix, sampleRate, track, eng, abortFlag]
+                                    (const std::function<bool()>& poolAbort)
+    {
+        auto post = [weakThis] (auto fn)
+        {
+            juce::MessageManager::callAsync ([weakThis, fn] { if (auto* self = weakThis.get()) fn (*self); });
+        };
+        auto shouldAbort = [&] { return abortFlag->load() || poolAbort(); };
+        auto fail = [&] (const juce::String& message)
+        {
+            const auto cancelled = shouldAbort();
+            post ([thisGeneration, message, cancelled] (TrackSession& self)
+                  { self.applySeparationFailure (thisGeneration, message, cancelled); });
+        };
+
+        // ---- Model (first time only: loading it onto the GPU takes a few seconds)
+        if (! eng->isLoaded())
+        {
+            const auto loaded = eng->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel ("htdemucs.onnx"), true);
+            if (loaded.failed())
+                return fail (loaded.getErrorMessage());
+        }
+
+        if (shouldAbort())
+            return fail ("Cancelled.");
+
+        post ([thisGeneration, device = eng->getDeviceName(), note = eng->getGpuNote()] (TrackSession& self)
+              {
+                  if (thisGeneration == self.separationGeneration)
+                      self.separation.gpuNote = note;
+                  self.applySeparationProgress (thisGeneration, Separation::Stage::separating, 0.0f, device);
+              });
+
+        // ---- Separate
+        StemSeparator::Stems stems;
+        const auto separated = StemSeparator::separate (*eng, *mix, sampleRate, stems, [&] (float progress)
+        {
+            post ([thisGeneration, progress, device = eng->getDeviceName()] (TrackSession& self)
+                  { self.applySeparationProgress (thisGeneration, Separation::Stage::separating, progress, device); });
+        }, shouldAbort);
+
+        if (separated.failed() || shouldAbort())
+            return fail (separated.failed() ? separated.getErrorMessage() : juce::String ("Cancelled."));
+
+        post ([thisGeneration, device = stems.device] (TrackSession& self)
+              { self.applySeparationProgress (thisGeneration, Separation::Stage::saving, 1.0f, device); });
+
+        // ---- Save (24-bit WAV, next to each other in one folder per track)
+        auto result = std::make_shared<Separated>();
+        result->names   = stems.names;
+        result->seconds = stems.processingSeconds;
+        result->device  = stems.device;
+        result->folder  = StemExporter::folderFor (StemExporter::defaultRoot(), track);
+
+        const auto saved = StemExporter::save (stems.audio, stems.names, sampleRate, result->folder,
+                                               track.getFileNameWithoutExtension(), result->saved);
+        if (saved.failed())
+            return fail (saved.getErrorMessage());
+
+        for (const auto& stem : stems.audio)
+            result->overviews.push_back (makeOverview (stem));
+
+        result->audio = std::make_shared<PreviewSource::StemAudio> (std::move (stems.audio));
+
+        if (shouldAbort())
+            return fail ("Cancelled.");
+
+        post ([thisGeneration, result] (TrackSession& self) { self.applySeparation (thisGeneration, result); });
+    }), true);
+}
+
+void TrackSession::cancelSeparation()
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+
+    if (! separation.isRunning())
+        return;
+
+    if (separationAbort != nullptr)
+        *separationAbort = true;
+
+    // Results still on their way from the job are ignored from now on.
+    separationGeneration = -1;
+    separation.stage = Separation::Stage::cancelled;
+    sendChangeMessage();
+}
+
+void TrackSession::resetSeparation()
+{
+    if (separationAbort != nullptr)
+        *separationAbort = true;
+
+    separationGeneration = -1;
+    separation = {};
+    stemAudio.reset();
+    stemMuted.fill (false);
+    stemSoloed.fill (false);
+}
+
+void TrackSession::applySeparationProgress (int thisGeneration, Separation::Stage stage, float progress, juce::String device)
+{
+    if (thisGeneration != separationGeneration || ! separation.isRunning())
+        return;
+
+    separation.stage = stage;
+    separation.progress = progress;
+    separation.device = std::move (device);
+    sendChangeMessage();
+}
+
+void TrackSession::applySeparation (int thisGeneration, std::shared_ptr<Separated> result)
+{
+    if (thisGeneration != separationGeneration || result == nullptr)
+        return;
+
+    separation.stage        = Separation::Stage::done;
+    separation.progress     = 1.0f;
+    separation.device       = result->device;
+    separation.gpuNote      = engine != nullptr ? engine->getGpuNote() : juce::String();
+    separation.seconds      = result->seconds;
+    separation.names        = result->names;
+    separation.files        = result->saved.files;
+    separation.savedAsFloat = result->saved.usedFloat;
+    separation.folder       = result->folder;
+    separation.overviews    = result->overviews;
+
+    stemAudio = result->audio;
+    stemMuted.fill (false);
+    stemSoloed.fill (false);
+    if (memorySource != nullptr)
+        memorySource->setStems (stemAudio);
+    updatePreviewMix();
+
+    writeTagsToStems();   // if analysis finished first
+    sendChangeMessage();
+}
+
+void TrackSession::applySeparationFailure (int thisGeneration, juce::String error, bool cancelled)
+{
+    if (thisGeneration != separationGeneration)
+        return;
+
+    separation.stage = cancelled ? Separation::Stage::cancelled : Separation::Stage::failed;
+    separation.error = std::move (error);
+    sendChangeMessage();
+}
+
+void TrackSession::writeTagsToStems()
+{
+    // Stems carry the track's BPM and key, so rekordbox/Serato and DAWs that
+    // read tags show them. Best effort: a stem that can't be tagged is still fine.
+    if (! separation.hasStems() || state.stage != Stage::ready
+        || ! state.analysis.key.valid || getDisplayBpm() <= 0.0)
+        return;
+
+    for (const auto& file : separation.files)
+        TagIO::write (file, getDisplayBpm(), state.analysis.key.key, keyNotation);
+}
+
+void TrackSession::setStemMuted (int index, bool shouldMute)
+{
+    if (! juce::isPositiveAndBelow (index, PreviewSource::maxStems))
+        return;
+    stemMuted[(size_t) index] = shouldMute;
+    updatePreviewMix();
+    sendChangeMessage();
+}
+
+void TrackSession::setStemSoloed (int index, bool shouldSolo)
+{
+    if (! juce::isPositiveAndBelow (index, PreviewSource::maxStems))
+        return;
+    stemSoloed[(size_t) index] = shouldSolo;
+    updatePreviewMix();
+    sendChangeMessage();
+}
+
+bool TrackSession::isStemMuted (int index) const noexcept
+{
+    return juce::isPositiveAndBelow (index, PreviewSource::maxStems) && stemMuted[(size_t) index];
+}
+
+bool TrackSession::isStemSoloed (int index) const noexcept
+{
+    return juce::isPositiveAndBelow (index, PreviewSource::maxStems) && stemSoloed[(size_t) index];
+}
+
+void TrackSession::updatePreviewMix()
+{
+    if (memorySource == nullptr)
+        return;
+
+    const auto numStems = stemAudio != nullptr ? juce::jmin ((int) stemAudio->size(), PreviewSource::maxStems) : 0;
+    bool anySolo = false, anyMute = false;
+    for (int i = 0; i < numStems; ++i)
+    {
+        anySolo = anySolo || stemSoloed[(size_t) i];
+        anyMute = anyMute || stemMuted[(size_t) i];
+    }
+
+    // Untouched stems: play the original file itself, not the stems' sum.
+    const auto useStems = numStems > 0 && (anySolo || anyMute);
+
+    std::array<bool, PreviewSource::maxStems> audible {};
+    for (int i = 0; i < numStems; ++i)
+        audible[(size_t) i] = useStems && (anySolo ? stemSoloed[(size_t) i] : ! stemMuted[(size_t) i]);
+
+    memorySource->setAudible (! useStems, audible);
 }
 
 //==============================================================================

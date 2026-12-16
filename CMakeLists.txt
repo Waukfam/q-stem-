@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.1.4 LANGUAGES C CXX)
+project(QStem VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -142,7 +142,9 @@ endif()
 set(QSTEM_IO_SOURCES
     Source/IO/AudioFileLoader.cpp
     Source/IO/TagIO.cpp
-    Source/Engine/BatchCompare.cpp)
+    Source/IO/StemExporter.cpp
+    Source/Engine/BatchCompare.cpp
+    Source/Engine/PreviewSource.cpp)
 
 target_sources(QStem
     PRIVATE
@@ -155,6 +157,7 @@ target_sources(QStem
         Source/UI/QStemLookAndFeel.cpp
         Source/UI/LevelMeter.cpp
         Source/UI/WaveformView.cpp
+        Source/UI/StemsPanel.cpp
         Source/UI/AnalysisCards.cpp)
 
 target_include_directories(QStem PRIVATE Source)

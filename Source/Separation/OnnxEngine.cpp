@@ -267,7 +267,12 @@ juce::String OnnxEngine::getDeviceName() const
 {
     if (impl->usingGpu)
         return "GPU (DirectML)";
-    return impl->deviceNote.isNotEmpty() ? "CPU (GPU unavailable: " + impl->deviceNote + ")" : "CPU";
+    return "CPU";
+}
+
+juce::String OnnxEngine::getGpuNote() const
+{
+    return impl->usingGpu ? juce::String() : impl->deviceNote;
 }
 
 //==============================================================================
