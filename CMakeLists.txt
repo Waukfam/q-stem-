@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.2.2 LANGUAGES C CXX)
+project(QStem VERSION 0.2.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -129,7 +129,31 @@ set(QSTEM_SEPARATION_SOURCES
     Source/Separation/DemucsSpectrogram.cpp
     Source/Separation/OnnxEngine.cpp
     Source/Separation/StemSeparator.cpp
-    Source/Separation/SeparationSafety.cpp)
+    Source/Separation/SeparationSafety.cpp
+    Source/Separation/GpuPowerCap.cpp)
+
+# AMD ADLX SDK (MIT), Windows only: lets GPU (gentle) turn an AMD card's
+# clocks and power limit down during separation. Only headers + two small
+# helper sources; the driver's own amdadlx64.dll is loaded at run time.
+set(QSTEM_ADLX_INCLUDE_DIRS "")
+if(WIN32)
+    set(QSTEM_ADLX_DIR "" CACHE PATH "Optional local ADLX SDK checkout (skips download)")
+    if(QSTEM_ADLX_DIR)
+        set(adlx_SOURCE_DIR "${QSTEM_ADLX_DIR}")
+    else()
+        FetchContent_Declare(adlx
+            GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/ADLX.git
+            GIT_TAG        58f816d5e2d362cdd8ab6962bda0d16d0705d79f
+            GIT_SHALLOW    FALSE)
+        # No CMakeLists.txt in the SDK, so this only downloads it.
+        FetchContent_MakeAvailable(adlx)
+    endif()
+    list(APPEND QSTEM_SEPARATION_SOURCES
+        Source/Separation/GpuAdlx.cpp
+        "${adlx_SOURCE_DIR}/SDK/ADLXHelper/Windows/Cpp/ADLXHelper.cpp"
+        "${adlx_SOURCE_DIR}/SDK/Platform/Windows/WinAPIs.cpp")
+    set(QSTEM_ADLX_INCLUDE_DIRS "${adlx_SOURCE_DIR}")
+endif()
 
 # ONNX Runtime headers (the library itself is loaded at run time, never
 # linked). CI points this at the DirectML NuGet package's include folder, so
@@ -162,7 +186,7 @@ target_sources(QStem
         Source/UI/AnalysisCards.cpp)
 
 target_include_directories(QStem PRIVATE Source)
-target_include_directories(QStem SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}")
+target_include_directories(QStem SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}" ${QSTEM_ADLX_INCLUDE_DIRS})
 
 target_compile_definitions(QStem
     PUBLIC
@@ -204,7 +228,7 @@ if(QSTEM_BUILD_TESTS)
             Tests/SeparationTests.cpp)
 
     target_include_directories(QStemTests PRIVATE Source Tests)
-    target_include_directories(QStemTests SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}")
+    target_include_directories(QStemTests SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}" ${QSTEM_ADLX_INCLUDE_DIRS})
 
     target_compile_definitions(QStemTests
         PRIVATE

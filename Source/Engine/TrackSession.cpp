@@ -2,6 +2,7 @@
 #include "IO/StemExporter.h"
 #include "Separation/OnnxEngine.h"
 #include "Separation/SeparationSafety.h"
+#include "Separation/GpuPowerCap.h"
 
 namespace
 {
@@ -74,12 +75,37 @@ struct TrackSession::Loaded
     std::shared_ptr<const Overview> overview;
 };
 
+namespace
+{
+    StemExporter::Options currentExportOptions()
+    {
+        StemExporter::Options o;
+        o.bits = SeparationSafety::getExportBits();
+        const auto d = SeparationSafety::getDither();
+        o.dither = d == 0 ? StemExporter::Dither::off : (d == 2 ? StemExporter::Dither::shaped : StemExporter::Dither::tpdf);
+        return o;
+    }
+
+    /** "24-bit WAV, TPDF dither" etc. */
+    juce::String describeExport (const StemExporter::Result& r, const StemExporter::Options& o)
+    {
+        if (r.usedFloat || o.bits == 32)
+            return "32-bit float";
+
+        return juce::String (o.bits) + "-bit, "
+               + (o.dither == StemExporter::Dither::off ? juce::String ("no dither")
+                  : o.dither == StemExporter::Dither::shaped ? juce::String ("shaped dither")
+                                                             : juce::String ("TPDF"));
+    }
+}
+
 struct TrackSession::Separated
 {
     std::shared_ptr<PreviewSource::StemAudio> audio;
     juce::StringArray names;
     StemExporter::Result saved;
     juce::File folder;
+    StemExporter::Options exportOptions;
     double seconds = 0.0;
     juce::String device;
     std::vector<std::shared_ptr<const Overview>> overviews;
@@ -88,8 +114,15 @@ struct TrackSession::Separated
 //==============================================================================
 TrackSession::TrackSession()
 {
-    // If a GPU run restarted the PC last time, switch to CPU before anything else.
+    // If a GPU run restarted the PC last time, switch to CPU before anything
+    // else, and put the graphics card's own settings back if GPU (gentle)
+    // had turned it down.
     SeparationSafety::checkForGpuCrash();
+    if (GpuPowerCap::detail::hasRecovery())
+    {
+        auto backend = GpuPowerCap::createSystemBackend();
+        GpuPowerCap::recoverIfNeeded (*backend, [] (const juce::String& line) { SeparationSafety::log (line); });
+    }
     updatePersistedState();
 }
 
@@ -262,11 +295,19 @@ void TrackSession::startSeparation()
     // Safety first: a GPU run that never finished means CPU from now on.
     SeparationSafety::checkForGpuCrash();
     const auto processor = SeparationSafety::getProcessor();
-    const auto wantGpu = processor == SeparationSafety::Processor::gpu;
+    const auto wantGpu = SeparationSafety::usesGpu (processor);
+    const auto gentle = processor == SeparationSafety::Processor::gpuGentle;
     const auto cpuThreads = SeparationSafety::cpuThreads (processor);
+    const auto fullCpuThreads = SeparationSafety::cpuThreads (SeparationSafety::Processor::cpuFull);
+    const auto gentleLevel = juce::jlimit (0, 2, SeparationSafety::getSetting ("gentleLevel", "0").getIntValue());
+
+    auto separatorOptions = StemSeparator::Options::forQuality ((StemSeparator::Quality) SeparationSafety::getQuality());
+    separatorOptions.helperThreads = SeparationSafety::helperThreads (processor);
+    separatorOptions.pauseRatio = gentle ? 1.0 : 0.0;   // gentle: rest as long as each segment took
+    const auto exportOptions = currentExportOptions();
 
     // A new engine whenever the processor setting changed (the old one is
-    // released once no job uses it).
+    // released once no job uses it). Both GPU modes share one.
     const auto settingsKey = (wantGpu ? 1000 : 0) + cpuThreads;
     if (engine == nullptr || engineSettingsKey != settingsKey)
     {
@@ -291,8 +332,7 @@ void TrackSession::startSeparation()
     const auto track = state.file;
     const auto eng = engine;
 
-    separationPool.addJob (new Job ([weakThis, thisGeneration, mix, sampleRate, track, eng, abortFlag, wantGpu, cpuThreads, processor]
-                                    (const std::function<bool()>& poolAbort)
+    separationPool.addJob (new Job ([=] (const std::function<bool()>& poolAbort) mutable
     {
         using namespace SeparationSafety;
 
@@ -300,26 +340,15 @@ void TrackSession::startSeparation()
         // down; treat them as zero (inaudible: they're below -700 dB).
         juce::ScopedNoDenormals noDenormals;
 
-        // What the status line shows: "GPU (DirectML)" or "CPU (4 cores)".
-        auto deviceLabel = [eng, cpuThreads]
-        {
-            return eng->isUsingGpu() ? eng->getDeviceName()
-                                     : "CPU (" + juce::String (cpuThreads) + (cpuThreads == 1 ? " core)" : " cores)");
-        };
+        const juce::String modeName = processor == Processor::gpu ? "GPU (fast)"
+                                    : gentle ? "GPU (gentle, level " + juce::String (gentleLevel) + ")"
+                                    : processor == Processor::cpuLight ? "CPU (light)" : "CPU (full)";
+        const juce::String qualityName = separatorOptions.shifts > 0 ? "High" : (separatorOptions.overlap < 0.2 ? "Quick" : "Standard");
 
-        beginLog (track.getFileName() + " on " + juce::String (wantGpu ? "GPU (fast)" : (processor == SeparationSafety::Processor::cpuLight ? "CPU (light)" : "CPU (full)"))
-                  + ", Q Stem " + juce::String (JucePlugin_VersionString));
+        beginLog (track.getFileName() + " on " + modeName + ", " + qualityName + " quality, Q Stem " + juce::String (JucePlugin_VersionString));
         log ("Track: " + juce::String (mix->getNumSamples() / sampleRate, 1) + " s at " + juce::String (sampleRate, 0)
-             + " Hz; CPU threads for separation: " + juce::String (cpuThreads));
-
-        // The GPU marker is removed on every way out of this job (done,
-        // failed, cancelled). Only a crash or restart leaves it behind.
-        struct GpuGuard
-        {
-            bool active;
-            explicit GpuGuard (bool gpu) : active (gpu) { if (active) markGpuWorkStarted ("loading the model onto the GPU"); }
-            ~GpuGuard() { if (active) markGpuWorkFinished(); }
-        } gpuGuard (wantGpu);
+             + " Hz; model threads " + juce::String (cpuThreads) + ", helper threads " + juce::String (separatorOptions.helperThreads)
+             + "; overlap " + juce::String (separatorOptions.overlap, 2) + ", passes " + juce::String (juce::jmax (1, separatorOptions.shifts)));
 
         auto post = [weakThis] (auto fn)
         {
@@ -334,30 +363,82 @@ void TrackSession::startSeparation()
                   { self.applySeparationFailure (thisGeneration, message, cancelled); });
         };
 
-        // ---- Model (first time only: loading it onto the GPU takes a few seconds)
-        if (! eng->isLoaded())
+        // The GPU marker is removed on every way out of this job (done,
+        // failed, cancelled). Only a crash or restart leaves it behind.
+        struct GpuGuard
         {
+            bool active;
+            GpuGuard (bool gpu, const juce::String& step) : active (gpu) { if (active) markGpuWorkStarted (step); }
+            ~GpuGuard() { if (active) markGpuWorkFinished(); }
+        } gpuGuard (wantGpu, gentle ? "limiting the graphics card's power (GPU gentle)" : "loading the model onto the GPU");
+
+        // ---- GPU (gentle): turn the card down BEFORE it does any work.
+        // Declared in this order so the cap is undone before the backend goes.
+        auto useGpu = wantGpu;
+        auto runEngine = eng;
+        auto runThreads = cpuThreads;
+        juce::String gpuNoteOverride;
+        std::unique_ptr<GpuPowerCap::Backend> gpuBackend;
+        std::unique_ptr<GpuPowerCap::ScopedCap> cap;
+
+        if (gentle)
+        {
+            gpuBackend = GpuPowerCap::createSystemBackend();
+            cap = std::make_unique<GpuPowerCap::ScopedCap> (*gpuBackend, [] (const juce::String& line) { log (line); });
+            if (const auto capped = cap->begin (gentleLevel); capped.failed())
+            {
+                // Never run the card uncapped in gentle mode: use the CPU instead.
+                log ("Couldn't limit the graphics card (" + capped.getErrorMessage() + "), so not using it: separating on the CPU");
+                gpuNoteOverride = "power limit unavailable: " + capped.getErrorMessage();
+                cap.reset();
+                gpuGuard.active = false;
+                markGpuWorkFinished();
+                useGpu = false;
+                runThreads = fullCpuThreads;
+                runEngine = std::make_shared<OnnxEngine>();
+            }
+        }
+
+        // What the status line shows: "GPU (DirectML)", "GPU (gentle)" or "CPU (4 cores)".
+        auto deviceLabel = [&]
+        {
+            if (runEngine->isUsingGpu())
+                return gentle ? juce::String ("GPU (gentle)") : runEngine->getDeviceName();
+            return "CPU (" + juce::String (runThreads) + (runThreads == 1 ? " core)" : " cores)");
+        };
+        auto gpuNote = [&] { return gpuNoteOverride.isNotEmpty() ? gpuNoteOverride : runEngine->getGpuNote(); };
+
+        // ---- Model (first time only: loading it onto the GPU takes a few seconds)
+        if (! runEngine->isLoaded())
+        {
+            if (useGpu)
+                markGpuWorkStarted (gentle ? "loading the model onto the GPU (gentle)" : "loading the model onto the GPU");
+
             OnnxEngine::Options options;
-            options.preferGpu = wantGpu;
-            options.cpuThreads = cpuThreads;
+            options.preferGpu = useGpu;
+            options.cpuThreads = runThreads;
             options.log = [] (const juce::String& line) { log (line); };
-            const auto loaded = eng->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel ("htdemucs.onnx"), options);
+            const auto loaded = runEngine->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel ("htdemucs.onnx"), options);
             if (loaded.failed())
                 return fail (loaded.getErrorMessage());
         }
         else
         {
-            log ("Model already loaded on " + eng->getDeviceName());
+            log ("Model already loaded on " + runEngine->getDeviceName());
         }
 
-        if (wantGpu)
-            markGpuWorkStarted (eng->isUsingGpu() ? "separating on the GPU" : "separating (GPU fell back to CPU)");
-        log ("Separating on " + deviceLabel() + (eng->getGpuNote().isNotEmpty() ? " (GPU unavailable: " + eng->getGpuNote() + ")" : juce::String()));
+        if (useGpu)
+            markGpuWorkStarted (! runEngine->isUsingGpu() ? "separating (GPU fell back to CPU)"
+                                : gentle ? "separating on the GPU (gentle, level " + juce::String (gentleLevel) + ")"
+                                         : "separating on the GPU");
+        log ("Separating on " + deviceLabel() + (gpuNote().isNotEmpty() ? " (GPU unavailable: " + gpuNote() + ")" : juce::String()));
+        if (cap != nullptr)
+            log ("  before: " + cap->readings());
 
         if (shouldAbort())
             return fail ("Cancelled.");
 
-        post ([thisGeneration, device = deviceLabel(), note = eng->getGpuNote()] (TrackSession& self)
+        post ([thisGeneration, device = deviceLabel(), note = gpuNote()] (TrackSession& self)
               {
                   if (thisGeneration == self.separationGeneration)
                       self.separation.gpuNote = note;
@@ -368,7 +449,22 @@ void TrackSession::startSeparation()
         StemSeparator::Stems stems;
         const auto separationStarted = juce::Time::getMillisecondCounterHiRes();
         int lastLoggedPercent = -1;
-        const auto separated = StemSeparator::separate (*eng, *mix, sampleRate, stems, [&] (float progress)
+
+        auto opts = separatorOptions;
+        if (! runEngine->isUsingGpu())
+            opts.pauseRatio = 0.0;   // resting only helps the GPU
+        if (cap != nullptr)
+        {
+            // Gentle: log every segment with the card's power draw, so we can
+            // see the actual watts and raise the limits safely later.
+            opts.onSegment = [&] (int done, int total, double seconds)
+            {
+                log ("segment " + juce::String (done) + "/" + juce::String (total) + ": "
+                     + juce::String (seconds, 2) + " s, " + cap->readings());
+            };
+        }
+
+        const auto separated = StemSeparator::separate (*runEngine, *mix, sampleRate, stems, [&] (float progress)
         {
             // Every 10%: enough to see how far a run got, without hammering the disk.
             const auto percent = juce::roundToInt (progress * 100.0f);
@@ -381,7 +477,10 @@ void TrackSession::startSeparation()
 
             post ([thisGeneration, progress, device = deviceLabel()] (TrackSession& self)
                   { self.applySeparationProgress (thisGeneration, Separation::Stage::separating, progress, device); });
-        }, shouldAbort);
+        }, shouldAbort, opts);
+
+        // GPU work is over (finished, failed or cancelled): put the card back.
+        cap.reset();
 
         if (separated.failed() || shouldAbort())
             return fail (separated.failed() ? separated.getErrorMessage() : juce::String ("Cancelled."));
@@ -391,22 +490,23 @@ void TrackSession::startSeparation()
              + " (" + juce::String (stems.segments) + " segments)");
         if (gpuGuard.active)
         {
-            gpuGuard.active = false;   // GPU work is over; saving is disk only
+            gpuGuard.active = false;   // saving is disk only
             markGpuWorkFinished();
         }
 
         post ([thisGeneration, device = stems.device] (TrackSession& self)
               { self.applySeparationProgress (thisGeneration, Separation::Stage::saving, 1.0f, device); });
 
-        // ---- Save (24-bit WAV, next to each other in one folder per track)
+        // ---- Save (one folder per track)
         auto result = std::make_shared<Separated>();
         result->names   = stems.names;
         result->seconds = stems.processingSeconds;
         result->device  = stems.device;
         result->folder  = StemExporter::folderFor (StemExporter::defaultRoot(), track);
+        result->exportOptions = exportOptions;
 
         const auto saved = StemExporter::save (stems.audio, stems.names, sampleRate, result->folder,
-                                               track.getFileNameWithoutExtension(), result->saved);
+                                               track.getFileNameWithoutExtension(), result->saved, exportOptions);
         if (saved.failed())
             return fail (saved.getErrorMessage());
 
@@ -418,9 +518,55 @@ void TrackSession::startSeparation()
         if (shouldAbort())
             return fail ("Cancelled.");
 
-        log ("Saved " + juce::String (result->saved.files.size()) + " stems in " + result->folder.getFullPathName());
+        log ("Saved " + juce::String (result->saved.files.size()) + " stems (" + describeExport (result->saved, exportOptions)
+             + ") in " + result->folder.getFullPathName());
         post ([thisGeneration, result] (TrackSession& self) { self.applySeparation (thisGeneration, result); });
     }), true);
+}
+
+void TrackSession::resaveStems()
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+
+    if (! separation.hasStems() || stemAudio == nullptr)
+        return;
+
+    const auto options = currentExportOptions();
+    const auto thisGeneration = separationGeneration;
+    separation.stage = Separation::Stage::saving;
+    sendChangeMessage();
+
+    juce::WeakReference<TrackSession> weakThis (this);
+    separationPool.addJob ([weakThis, thisGeneration, options, stems = stemAudio, names = separation.names,
+                            folder = separation.folder, rate = state.sampleRate,
+                            trackName = state.file.getFileNameWithoutExtension()]
+    {
+        StemExporter::Result saved;
+        const auto result = StemExporter::save (*stems, names, rate, folder, trackName, saved, options);
+        SeparationSafety::log ("Re-saved stems (" + describeExport (saved, options) + "): "
+                               + (result.wasOk() ? juce::String ("ok") : result.getErrorMessage()));
+
+        juce::MessageManager::callAsync ([weakThis, thisGeneration, saved, options, error = result.getErrorMessage(), ok = result.wasOk()]
+        {
+            auto* self = weakThis.get();
+            if (self == nullptr || thisGeneration != self->separationGeneration)
+                return;
+
+            self->separation.stage = TrackSession::Separation::Stage::done;
+            if (ok)
+            {
+                self->separation.files = saved.files;
+                self->separation.savedAsFloat = saved.usedFloat;
+                self->separation.format = describeExport (saved, options);
+                self->writeTagsToStems();
+            }
+            else
+            {
+                self->separation.format = "not re-saved: " + error;
+            }
+            self->sendChangeMessage();
+        });
+    });
 }
 
 void TrackSession::cancelSeparation()
@@ -478,6 +624,7 @@ void TrackSession::applySeparation (int thisGeneration, std::shared_ptr<Separate
     separation.names        = result->names;
     separation.files        = result->saved.files;
     separation.savedAsFloat = result->saved.usedFloat;
+    separation.format       = describeExport (result->saved, result->exportOptions);
     separation.folder       = result->folder;
     separation.overviews    = result->overviews;
 

@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 2, stem separation (v0.2.2, full-speed CPU).**
+> **Current stage: Milestone 2, stem separation (v0.2.3, GPU on a small power supply).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -61,10 +61,31 @@ where it runs:
 - **CPU (full)**, the default. Uses all your processor cores. The safe, fast choice on a PC whose
   power supply can't run the graphics card at full load.
 - **CPU (light)**: half the cores, so a DAW playing at the same time stays smooth.
-- **GPU (fast)**: the graphics card through DirectML (AMD cards like the RX 5600 XT work). Needs a
-  power supply that can handle the card at full load (for the RX 5600 XT, 500–550 W). The first
-  run after opening Q Stem takes a few extra seconds while the model loads onto the GPU. If a GPU
-  run has ever restarted the PC, Q Stem asks before switching back to it.
+- **GPU (gentle)**: the graphics card with its clocks, voltage and power limit turned right down for
+  the length of the separation (AMD cards, through AMD's own ADLX driver toolkit), resting between
+  chunks. For power supplies that can't run the card flat out. Your card's own settings are saved
+  to disk first and put back afterwards (and on the next launch, if the PC went down mid-run). If
+  the card can't be limited, gentle mode doesn't use it at all and runs on the CPU. The strength
+  is under **Options › GPU (gentle) power** (Lowest is the default).
+- **GPU (fast)**: the graphics card through DirectML at full power (AMD cards like the RX 5600 XT
+  work). Needs a power supply that can handle the card at full load (for the RX 5600 XT,
+  500–550 W).
+
+The first GPU run after opening Q Stem takes a few extra seconds while the model loads onto the
+card. If a GPU run has ever restarted the PC, Q Stem asks before switching back to either GPU mode.
+
+**Options** (next to Log):
+
+- **Separation quality**: **Quick** (less overlap between chunks, ~15% faster, slightly rougher),
+  **Standard** (the Demucs default), **High** (two passes on slightly shifted copies of the track,
+  averaged: smoother, fewer grainy artefacts, about twice the time). All three match the original
+  Demucs software's output exactly.
+- **Stem files**: 16-bit, 24-bit (default) or 32-bit float WAV.
+- **Dither** (16/24-bit): Off, **TPDF** (default), or TPDF + noise shaping. Dither turns rounding
+  error into a smooth, steady hiss so quiet tails and fades don't turn gritty; noise shaping moves
+  that hiss up to where the ear is less sensitive. At 24-bit it's around −141 dBFS (inaudible); it
+  matters at 16-bit. Changing these re-saves the current stems straight away. (Graininess *inside*
+  a stem comes from the separation itself: use **High** quality for that.)
 
 The status line shows progress, the time left, and when done, how long it took and on what
 (e.g. "Done in 120 s on CPU (4 cores)").
@@ -91,20 +112,20 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.2.2
+## Test checklist for v0.2.3 (GPU on the 300 W supply)
 
-Darel's PC (ASUS M11AD) has a 300 W power supply, which can't run the RX 5600 XT at full load, so
-GPU runs restart it. Stay on the CPU until the power supply is upgraded.
+Save your work in other programs first. Use the **standalone app**.
 
-1. **Install** v0.2.2. The Processor menu should read **CPU (full)**. (If it says CPU (light),
-   pick CPU (full).)
-2. Separate the same 4-minute track as before. v0.2.1 took 219 s on 2 cores. Note the new
-   "Done in … s on CPU (4 cores)" line. Expect roughly 2 minutes.
-3. Check the **time left** estimate while it runs, and that the PC stays usable.
-4. Optional: in Studio Pro with the plugin, try **CPU (light)** while the song plays, to see if
-   playback stays smooth.
-
-Send back: the "Done in …" line.
+1. **Install** v0.2.3.
+2. **GPU (gentle) test:** pick **GPU (gentle)** (it will ask, because the GPU restarted the PC
+   before: choose *Try GPU (gentle)*). Separate the same 4-minute track.
+   - **If it finishes:** send the "Done in …" line and the log (**Log** button). The log shows the
+     card's real power draw (watts) for every chunk, which tells us how far we can raise it.
+   - **If the PC restarts:** reopen Q Stem (it goes back to CPU and restores the card's settings by
+     itself), click **Log**, and send `separation-crash.log`. Don't retry.
+3. **AMD Software check (after step 2):** Performance → Tuning should be back to what it was.
+4. **Quality:** try **Options › High** on a short track and compare the vocals with Standard.
+5. **Dither:** try 16-bit with TPDF, then with noise shaping, on a quiet fade-out.
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 
@@ -126,6 +147,7 @@ If anything goes wrong, send a screenshot and the version line from the bottom-r
 **Stack:** C++20 · [JUCE 9.0.7](https://juce.com) and [TagLib 2.3.2](https://taglib.org) (both fetched
 automatically by CMake) · [ONNX Runtime](https://onnxruntime.ai) 1.24.4 with DirectML (NuGet),
 loaded at run time · [HTDemucs](https://github.com/facebookresearch/demucs) exported to ONNX ·
+[AMD ADLX](https://github.com/GPUOpen-LibrariesAndSDKs/ADLX) (MIT, Windows; uses the driver's own DLL) ·
 CMake ≥ 3.22 · Inno Setup 6 for the installer.
 
 **How builds happen:** `.github/workflows/build.yml` runs on every push:
@@ -174,7 +196,9 @@ Source/
     DemucsSpectrogram.*     Demucs's exact STFT/iSTFT (padding, scaling), outside the network
     OnnxEngine.*            Loads ONNX Runtime at run time; DirectML GPU with CPU fallback
     StemSeparator.*         Demucs apply_model: normalise, 7.8 s segments, 25% overlap, blend; resampler
-    SeparationSafety.*      Processor setting, GPU crash guard (marker files), disk-synced diagnostic log
+    SeparationSafety.*      Shared settings, GPU crash guard (marker files), disk-synced diagnostic log
+    GpuPowerCap.*           GPU (gentle): save → cap → restore of the card's tuning, crash recovery
+    GpuAdlx.*               AMD ADLX layer (Windows, no JUCE): clocks, voltage, power limit, watts
   Engine/
     TrackSession.*          The loaded track: background load/analysis/separation, preview transport
     PreviewSource.*         Preview playback: original, or the audible stems (mute/solo, ramped)
@@ -211,6 +235,10 @@ installer/QStem.iss         Windows installer script
   through the whole C++ pipeline and matches PyTorch's own output to about 1e-5 of full scale.
 - CI also runs the real exported model on the Windows runner's CPU and checks the stems add back
   up to the mix.
+- Quick (10% overlap) and High (2 shifted passes) are checked against PyTorch's `apply_model` with
+  the same settings (Q Stem uses evenly spaced shifts where Demucs picks random ones, so results
+  are repeatable).
+- The spectrogram work around the model runs on several threads (up to 8), between model runs.
 
 **Releasing a new version:** bump `project(QStem VERSION x.y.z)` in `CMakeLists.txt` and merge to
 `main`. The workflow publishes `vx.y.z` automatically.

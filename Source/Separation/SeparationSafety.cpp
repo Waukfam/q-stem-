@@ -132,6 +132,7 @@ namespace SeparationSafety
         Processor parseProcessor (const juce::String& value)
         {
             if (value.equalsIgnoreCase ("gpu"))        return Processor::gpu;
+            if (value.equalsIgnoreCase ("gpu-gentle")) return Processor::gpuGentle;
             if (value.equalsIgnoreCase ("cpu-light"))  return Processor::cpuLight;
             return Processor::cpuFull;
         }
@@ -147,8 +148,33 @@ namespace SeparationSafety
 
     void setProcessor (Processor p)
     {
-        writeSetting ("processor", p == Processor::gpu ? "gpu" : (p == Processor::cpuLight ? "cpu-light" : "cpu"));
+        writeSetting ("processor", p == Processor::gpu ? "gpu"
+                                : p == Processor::gpuGentle ? "gpu-gentle"
+                                : p == Processor::cpuLight ? "cpu-light" : "cpu");
     }
+
+    int currentProcessId()           { return processId(); }
+    double currentBootTime()         { return bootTimeSeconds(); }
+    bool isLiveProcess (int pid, double boot)
+    {
+        return std::abs (boot - bootTimeSeconds()) <= 120.0 && processIsRunning (pid);
+    }
+
+    juce::String getSetting (const juce::String& key, const juce::String& fallback)   { return readSetting (key, fallback); }
+    void setSetting (const juce::String& key, const juce::String& value)              { writeSetting (key, value); }
+
+    int getQuality()               { return juce::jlimit (0, 2, readSetting ("quality", "1").getIntValue()); }
+    void setQuality (int q)        { writeSetting ("quality", juce::String (juce::jlimit (0, 2, q))); }
+
+    int getExportBits()
+    {
+        const auto bits = readSetting ("bits", "24").getIntValue();
+        return bits == 16 || bits == 32 ? bits : 24;
+    }
+    void setExportBits (int bits)  { writeSetting ("bits", juce::String (bits == 16 || bits == 32 ? bits : 24)); }
+
+    int getDither()                { return juce::jlimit (0, 2, readSetting ("dither", "1").getIntValue()); }
+    void setDither (int d)         { writeSetting ("dither", juce::String (juce::jlimit (0, 2, d))); }
 
     bool gpuHasFailedBefore()    { return readSetting ("gpuFailed") == "1"; }
     void noteGpuRunCompleted()   { if (gpuHasFailedBefore()) writeSetting ("gpuFailed", {}); }
@@ -226,6 +252,12 @@ namespace SeparationSafety
         const auto cores = juce::jmax (1, juce::SystemStats::getNumPhysicalCpus());
         return p == Processor::cpuFull ? juce::jmin (16, cores)
                                        : juce::jlimit (1, 8, cores / 2);
+    }
+
+    int helperThreads (Processor p)
+    {
+        const auto threads = juce::jmax (1, juce::SystemStats::getNumCpus());
+        return p == Processor::cpuLight ? juce::jlimit (1, 8, threads / 2) : juce::jmin (8, threads);
     }
 
     //==========================================================================

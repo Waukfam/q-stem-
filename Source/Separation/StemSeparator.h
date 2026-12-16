@@ -7,7 +7,7 @@
 
 /**
     Whole-track stem separation, reproducing Demucs's own pipeline
-    (demucs.api.Separator + demucs.apply.apply_model, shifts = 0):
+    (demucs.api.Separator + demucs.apply.apply_model):
 
       1. resample to the model's rate (44.1 kHz) if needed
       2. normalise by the mono mix's mean and standard deviation
@@ -15,7 +15,10 @@
          with the real neighbouring audio, run through the network, and
          trimmed back
       4. blend overlapping segments with triangular weights
-      5. undo the normalisation and resample back to the track's rate
+      5. High quality only: repeat 3-4 on copies of the track shifted by a
+         fraction of a second, and average them ("shifts"), which smooths
+         out the model's grainy artefacts
+      6. undo the normalisation and resample back to the track's rate
 
     Stems come back sample-aligned with the original and exactly as long, so
     they line up when dropped into a DAW next to the original track.
@@ -32,11 +35,32 @@ namespace StemSeparator
         juce::String device;
     };
 
+    enum class Quality { quick, standard, high };
+
+    struct Options
+    {
+        double overlap = 0.25;    // Demucs default; 0.1 = Quick
+        int    shifts  = 0;       // passes to average; 0 = one pass (Demucs default)
+        /** Rest after each segment, as a fraction of the time the segment
+            took (gentle GPU mode: lowers the average power draw). */
+        double pauseRatio = 0.0;
+        /** Threads for the spectrogram work around the model (0 = all cores,
+            max 8). It's separate from the model's own threads, and runs
+            between model runs, never at the same time. */
+        int helperThreads = 0;
+        /** After each segment: (segments done, total, seconds it took).
+            Called on the separating thread. */
+        std::function<void (int, int, double)> onSegment;
+
+        static Options forQuality (Quality);
+    };
+
     /** progress(0..1) is called from the calling thread after each segment. */
     juce::Result separate (OnnxEngine& engine, const juce::AudioBuffer<float>& stereo, double sampleRate,
                            Stems& result,
                            const std::function<void (float)>& progress = {},
-                           const std::function<bool()>& shouldAbort = {});
+                           const std::function<bool()>& shouldAbort = {},
+                           const Options& options = {});
 
     /** High-quality resampling, aligned (no delay), to exactly 'outputLength' samples. */
     juce::AudioBuffer<float> resample (const juce::AudioBuffer<float>& input, double fromRate, double toRate, int outputLength);

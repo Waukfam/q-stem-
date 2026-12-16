@@ -5,6 +5,7 @@
 #include "IO/StemExporter.h"
 #include "IO/TagIO.h"
 #include "Separation/SeparationSafety.h"
+#include "Separation/GpuPowerCap.h"
 #include <cstdlib>
 #include <cmath>
 #include <vector>
@@ -187,6 +188,57 @@ public:
 
             logMessage ("  max error " + juce::String (maxError, 7) + " (reference peak " + juce::String (maxRef, 4) + ")");
             expectLessThan (maxError / maxRef, 2.0e-3f, "C++ separation differs from Demucs");
+
+            // Quick (10% overlap) and High (2 shifted passes, averaged) against
+            // PyTorch's apply_model with the same settings.
+            auto compareWith = [&] (const char* qualityName, const StemSeparator::Options& options, int expectedSegments)
+            {
+                const juce::String qName (qualityName);
+                beginTest ("Matches Demucs in " + qName + " quality");
+                StemSeparator::Stems q;
+                int segmentCalls = 0;
+                auto opts = options;
+                opts.onSegment = [&] (int, int, double) { ++segmentCalls; };
+                const auto r = StemSeparator::separate (engine, mix, 44100.0, q, {}, {}, opts);
+                expect (r.wasOk(), r.getErrorMessage());
+                if (r.failed())
+                    return;
+                expectEquals (q.segments, expectedSegments);
+                expectEquals (segmentCalls, expectedSegments);
+
+                juce::MemoryBlock data;
+                expect (dataDir.getChildFile ("tiny_reference_" + qName + "_every50.f32").loadFileAsData (data));
+                const auto* ref = static_cast<const float*> (data.getData());
+                float peak = 0.0f, err = 0.0f;
+                for (int s = 0; s < 4; ++s)
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < points; ++i)
+                        {
+                            const auto r0 = ref[((size_t) s * 2 + (size_t) ch) * (size_t) points + (size_t) i];
+                            peak = juce::jmax (peak, std::abs (r0));
+                            err = juce::jmax (err, std::abs (q.audio[(size_t) s].getSample (ch, i * every) - r0));
+                        }
+                logMessage ("  " + qName + ": max error " + juce::String (err, 7) + " (peak " + juce::String (peak, 4) + ")");
+                expectLessThan (err / peak, 2.0e-3f, "C++ " + qName + " quality differs from Demucs");
+            };
+            // 20 s: Quick = stride 7.02 s -> 3 segments; High = 2 passes of 20.5 s / 5.85 s -> 4 each.
+            compareWith ("quick", StemSeparator::Options::forQuality (StemSeparator::Quality::quick), 3);
+            compareWith ("high", StemSeparator::Options::forQuality (StemSeparator::Quality::high), 8);
+
+            beginTest ("Gentle pacing rests between segments");
+            {
+                StemSeparator::Options gentle;
+                gentle.pauseRatio = 1.0;
+                double modelSeconds = 0.0;
+                gentle.onSegment = [&] (int, int, double seconds) { modelSeconds += seconds; };
+                StemSeparator::Stems paced;
+                const auto r = StemSeparator::separate (engine, mix, 44100.0, paced, {}, {}, gentle);
+                expect (r.wasOk());
+                logMessage ("  paced: " + juce::String (paced.processingSeconds, 2) + " s total, "
+                            + juce::String (modelSeconds, 2) + " s of it running the model");
+                // Rests as long as it works: at least ~2x the model time overall.
+                expectGreaterThan (paced.processingSeconds, modelSeconds * 1.9);
+            }
 
             beginTest ("48 kHz tracks come back at 48 kHz, same length");
             const auto mix48 = StemSeparator::resample (mix, 44100.0, 48000.0, 960000);
@@ -440,7 +492,85 @@ public:
                 expectEquals (back.getSample (0, 100), 1.4f);
             }
 
+            beginTest ("16-bit stems with dither load back as 16-bit");
+            stems[1].setSample (0, 100, 0.5f);   // undo the loud sample
+            StemExporter::Result sixteen;
+            StemExporter::Options o16;
+            o16.bits = 16;
+            expect (StemExporter::save (stems, names, 48000.0, folder, "Sixteen", sixteen, o16).wasOk());
+            expect (! sixteen.usedFloat);
+            std::unique_ptr<juce::AudioFormatReader> r16 (formats.createReaderFor (sixteen.files[0]));
+            expect (r16 != nullptr && r16->bitsPerSample == 16);
+            if (r16 != nullptr)
+            {
+                juce::AudioBuffer<float> back (2, 1000);
+                r16->read (&back, 0, 1000, 0, true, true);
+                float maxError = 0.0f;
+                for (int n = 0; n < 1000; ++n)
+                    maxError = juce::jmax (maxError, std::abs (back.getSample (0, n) - stems[0].getSample (0, n)));
+                expectLessThan (maxError, 2.0f / 32768.0f);   // rounding + TPDF: within 2 steps
+            }
+
             root.deleteRecursively();
+        }
+
+        beginTest ("Dither keeps detail quieter than one 16-bit step (without it, it's lost)");
+        {
+            // A 1 kHz tone at a third of one 16-bit step: rounding alone turns it to silence.
+            const int n = 48000;
+            std::vector<float> tone ((size_t) n);
+            for (int i = 0; i < n; ++i)
+                tone[(size_t) i] = (float) (0.33 / 32768.0 * std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / 48000.0));
+
+            auto correlation = [&] (StemExporter::Dither d)
+            {
+                std::vector<int> q ((size_t) n);
+                StemExporter::quantise (tone.data(), n, 16, d, 1234, q.data());
+                double dot = 0.0, energy = 0.0;
+                for (int i = 0; i < n; ++i)
+                {
+                    dot += q[(size_t) i] * (double) tone[(size_t) i] * 32768.0;
+                    energy += (double) tone[(size_t) i] * tone[(size_t) i] * 32768.0 * 32768.0;
+                }
+                return dot / energy;   // 1.0 = tone fully preserved on average
+            };
+
+            const auto off = correlation (StemExporter::Dither::off);
+            const auto tpdf = correlation (StemExporter::Dither::tpdf);
+            logMessage ("  tone kept: no dither " + juce::String (off, 3) + ", TPDF " + juce::String (tpdf, 3));
+            expectLessThan (std::abs (off), 0.01);          // gone
+            expectWithinAbsoluteError (tpdf, 1.0, 0.1);     // there, under smooth noise
+        }
+
+        beginTest ("Noise shaping moves the noise up, away from the low and mid range");
+        {
+            const int n = 1 << 16;
+            std::vector<float> signal ((size_t) n);
+            juce::Random random (9);
+            for (auto& x : signal)
+                x = (random.nextFloat() * 2.0f - 1.0f) * 0.5f;
+
+            auto lowFrequencyNoise = [&] (StemExporter::Dither d)
+            {
+                std::vector<int> q ((size_t) n);
+                StemExporter::quantise (signal.data(), n, 16, d, 77, q.data());
+                // Error, smoothed over 16 samples = what's below ~1.5 kHz at 48 kHz.
+                double low = 0.0, sum = 0.0;
+                std::vector<double> err ((size_t) n);
+                for (int i = 0; i < n; ++i)
+                    err[(size_t) i] = q[(size_t) i] - (double) signal[(size_t) i] * 32768.0;
+                for (int i = 0; i < n; ++i)
+                {
+                    sum += err[(size_t) i] - (i >= 16 ? err[(size_t) (i - 16)] : 0.0);
+                    low += (sum / 16.0) * (sum / 16.0);
+                }
+                return low / n;
+            };
+
+            const auto flat = lowFrequencyNoise (StemExporter::Dither::tpdf);
+            const auto shaped = lowFrequencyNoise (StemExporter::Dither::shaped);
+            logMessage ("  low-frequency noise: TPDF " + juce::String (flat, 4) + ", shaped " + juce::String (shaped, 4));
+            expectLessThan (shaped, flat * 0.25);
         }
     }
 };
@@ -557,3 +687,170 @@ public:
 };
 
 static SeparationSafetyTests separationSafetyTests;
+
+//==============================================================================
+class GpuPowerCapTests final : public juce::UnitTest
+{
+public:
+    GpuPowerCapTests() : juce::UnitTest ("GPU (gentle) power cap", "Q Stem") {}
+
+    /** A pretend RX 5600 XT. */
+    struct FakeGpu final : public GpuPowerCap::Backend
+    {
+        GpuPowerCap::Tuning state;
+        GpuPowerCap::Ranges ranges;
+        juce::StringArray calls;
+        bool failApply = false, supported = true;
+        bool savedOnDiskWhenCapped = false;
+
+        FakeGpu()
+        {
+            state.atFactory = true;  state.hasGfx = true;  state.hasPower = true;
+            state.minFreq = 800;  state.maxFreq = 1750;  state.voltage = 1120;  state.powerLimit = 0;
+            ranges.minFreqLow = 500;  ranges.minFreqHigh = 2000;
+            ranges.maxFreqLow = 800;  ranges.maxFreqHigh = 2000;
+            ranges.voltageLow = 750;  ranges.voltageHigh = 1200;
+            ranges.powerLow = -20;    ranges.powerHigh = 20;
+        }
+
+        juce::Result open() override                { calls.add ("open"); return juce::Result::ok(); }
+        juce::String gpuName() override             { return "Fake RX 5600 XT"; }
+        juce::Result read (GpuPowerCap::Tuning& t, GpuPowerCap::Ranges& r) override
+        {
+            t = state;
+            if (! supported)
+                t.hasGfx = t.hasPower = false;
+            r = ranges;
+            return juce::Result::ok();
+        }
+        juce::Result apply (const GpuPowerCap::Tuning& t) override
+        {
+            calls.add ("apply " + juce::String (t.maxFreq) + " MHz " + juce::String (t.powerLimit) + "%");
+            if (t.maxFreq < state.maxFreq)
+                savedOnDiskWhenCapped = GpuPowerCap::detail::hasRecovery();
+            if (failApply)
+                return juce::Result::fail ("value out of range");
+            state.minFreq = t.minFreq;  state.maxFreq = t.maxFreq;  state.voltage = t.voltage;  state.powerLimit = t.powerLimit;
+            state.atFactory = false;
+            return juce::Result::ok();
+        }
+        juce::Result resetToFactory() override
+        {
+            calls.add ("reset");
+            state = FakeGpu().state;
+            return juce::Result::ok();
+        }
+        double watts() override         { return state.maxFreq < 1000 ? 55.0 : 150.0; }
+        int clockMHz() override         { return state.maxFreq; }
+        double temperature() override   { return 50.0; }
+    };
+
+    void runTest() override
+    {
+        using namespace GpuPowerCap;
+        juce::TemporaryFile temp;
+        const auto dir = temp.getFile();
+        dir.createDirectory();
+        SeparationSafetyTests::setEnv ("QSTEM_SETTINGS_DIR", dir.getFullPathName());
+        juce::StringArray logLines;
+        auto log = [&] (const juce::String& line) { logLines.add (line); };
+
+        beginTest ("The strongest cap: lowest max clock and power limit, safe voltage");
+        {
+            FakeGpu gpu;
+            const auto cap = capFor (gpu.state, gpu.ranges, 0);
+            expectEquals (cap.maxFreq, 800);
+            expectEquals (cap.powerLimit, -20);
+            expect (cap.minFreq <= cap.maxFreq - 100);
+            expect (cap.voltage >= 750 && cap.voltage < 1120);
+            const auto milder = capFor (gpu.state, gpu.ranges, 2);
+            expect (milder.maxFreq > cap.maxFreq && milder.maxFreq < 1750);
+            expect (milder.powerLimit > cap.powerLimit && milder.powerLimit <= 0);
+        }
+
+        beginTest ("Settings are on disk before the cap, and restored after (factory -> reset)");
+        {
+            FakeGpu gpu;
+            {
+                ScopedCap cap (gpu, log);
+                expect (cap.begin (0).wasOk());
+                expect (gpu.savedOnDiskWhenCapped);
+                expectEquals (gpu.state.maxFreq, 800);
+                expect (cap.readings().contains ("55 W"));
+            }   // destructor restores
+            expect (gpu.calls.contains ("reset"));
+            expectEquals (gpu.state.maxFreq, 1750);
+            expect (! detail::hasRecovery());
+        }
+
+        beginTest ("Custom settings are put back exactly");
+        {
+            FakeGpu gpu;
+            gpu.state.atFactory = false;
+            gpu.state.maxFreq = 1600;  gpu.state.voltage = 1050;  gpu.state.powerLimit = -5;
+            ScopedCap cap (gpu, log);
+            expect (cap.begin (0).wasOk());
+            cap.end();
+            expectEquals (gpu.state.maxFreq, 1600);
+            expectEquals (gpu.state.voltage, 1050);
+            expectEquals (gpu.state.powerLimit, -5);
+            expect (! gpu.calls.contains ("reset"));
+        }
+
+        beginTest ("If the cap can't be applied, the card is left as it was and the GPU isn't used");
+        {
+            FakeGpu gpu;
+            gpu.failApply = true;
+            ScopedCap cap (gpu, log);
+            expect (cap.begin (0).failed());
+            expect (! cap.isActive());
+            expect (! detail::hasRecovery());
+        }
+
+        beginTest ("A card without tuning controls is refused");
+        {
+            FakeGpu gpu;
+            gpu.supported = false;
+            ScopedCap cap (gpu, log);
+            expect (cap.begin (0).failed());
+            expect (gpu.calls.size() == 1);   // only "open", nothing applied
+        }
+
+        beginTest ("After a crash mid-run, the next launch restores the card");
+        {
+            FakeGpu gpu;
+            gpu.state.atFactory = false;
+            gpu.state.maxFreq = 1600;
+            // A run from a process that's gone, settings still capped.
+            Tuning saved = gpu.state;
+            detail::saveForRecovery (saved);
+            SeparationSafety::setSetting ("gpuTuningOwner", "2147483600,1000.0");
+            gpu.state.maxFreq = 800;
+            gpu.state.powerLimit = -20;
+
+            expect (recoverIfNeeded (gpu, log));
+            expectEquals (gpu.state.maxFreq, 1600);
+            expectEquals (gpu.state.powerLimit, 0);
+            expect (! detail::hasRecovery());
+            expect (! recoverIfNeeded (gpu, log));   // once only
+        }
+
+        beginTest ("A run in progress in this process is left alone");
+        {
+            FakeGpu gpu;
+            ScopedCap cap (gpu, log);
+            expect (cap.begin (0).wasOk());
+            FakeGpu other;
+            expect (! recoverIfNeeded (other, log));
+            ScopedCap second (other, log);
+            expect (second.begin (0).failed());   // "another Q Stem is using GPU (gentle)"
+            cap.end();
+            expect (! detail::hasRecovery());
+        }
+
+        SeparationSafetyTests::setEnv ("QSTEM_SETTINGS_DIR", {});
+        dir.deleteRecursively();
+    }
+};
+
+static GpuPowerCapTests gpuPowerCapTests;

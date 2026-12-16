@@ -75,13 +75,14 @@ public:
         juce::Array<juce::File> files;           // saved stems, same order as names
         juce::File   folder;
         bool         savedAsFloat = false;
+        juce::String format;                     // "24-bit WAV, TPDF dither"
         std::vector<std::shared_ptr<const Overview>> overviews;
 
         bool isRunning() const noexcept
         {
             return stage == Stage::loadingModel || stage == Stage::separating || stage == Stage::saving;
         }
-        bool hasStems() const noexcept           { return stage == Stage::done && ! files.isEmpty(); }
+        bool hasStems() const noexcept           { return (stage == Stage::done || stage == Stage::saving) && ! files.isEmpty(); }
     };
 
     TrackSession();
@@ -109,6 +110,10 @@ public:
     /** Separates the loaded track into stems and saves them as WAV files. */
     void startSeparation();
     void cancelSeparation();
+
+    /** Saves the current stems again with the current export settings
+        (bit depth, dither), e.g. after they were changed. */
+    void resaveStems();
 
     /** Preview: mute / solo individual stems (only after separation). */
     void setStemMuted (int index, bool);

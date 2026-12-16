@@ -1,10 +1,10 @@
 #include "StemSeparator.h"
 #include "DemucsSpectrogram.h"
 #include <cmath>
+#include <thread>
 
 namespace
 {
-    constexpr double overlap = 0.25;   // Demucs default
 
     double besselI0 (double x)
     {
@@ -97,9 +97,61 @@ juce::AudioBuffer<float> StemSeparator::resample (const juce::AudioBuffer<float>
 }
 
 //==============================================================================
+namespace
+{
+    /** Runs fn (task, worker) for task = 0..count-1 on up to 'workers' threads
+        (the calling thread is worker 0). Each worker gets its own scratch
+        objects, indexed by 'worker'. */
+    template <typename Fn>
+    void parallelFor (int count, int workers, Fn&& fn)
+    {
+        workers = juce::jlimit (1, juce::jmax (1, count), workers);
+        if (workers == 1)
+        {
+            for (int task = 0; task < count; ++task)
+                fn (task, 0);
+            return;
+        }
+
+        std::vector<std::thread> threads;
+        threads.reserve ((size_t) workers - 1);
+        for (int worker = 1; worker < workers; ++worker)
+            threads.emplace_back ([&fn, count, workers, worker]
+            {
+                juce::ScopedNoDenormals noDenormals;   // per-thread CPU flag
+                for (int task = worker; task < count; task += workers)
+                    fn (task, worker);
+            });
+
+        for (int task = 0; task < count; task += workers)
+            fn (task, 0);
+
+        for (auto& t : threads)
+            t.join();
+    }
+
+    /** Evenly spread shift offsets in [0, maxShift): (2k+1)/(2n) of the way. */
+    int shiftOffset (int pass, int shifts, int maxShift)
+    {
+        return (int) (((juce::int64) maxShift * (2 * pass + 1)) / (2 * shifts));
+    }
+}
+
+StemSeparator::Options StemSeparator::Options::forQuality (Quality quality)
+{
+    Options o;
+    switch (quality)
+    {
+        case Quality::quick:    o.overlap = 0.1;  o.shifts = 0; break;
+        case Quality::standard: o.overlap = 0.25; o.shifts = 0; break;
+        case Quality::high:     o.overlap = 0.25; o.shifts = 2; break;
+    }
+    return o;
+}
+
 juce::Result StemSeparator::separate (OnnxEngine& engine, const juce::AudioBuffer<float>& stereo, double sampleRate,
                                       Stems& result, const std::function<void (float)>& progress,
-                                      const std::function<bool()>& shouldAbort)
+                                      const std::function<bool()>& shouldAbort, const Options& options)
 {
     if (! engine.isLoaded())
         return juce::Result::fail ("The separation model isn't loaded.");
@@ -141,7 +193,13 @@ juce::Result StemSeparator::separate (OnnxEngine& engine, const juce::AudioBuffe
     }
 
     // ---- 3 & 4. Overlapping segments, triangular blending ----------------------
-    const auto stride = (int) ((1.0 - overlap) * segment);
+    //
+    // One pass covers a "view" of 'source': viewLength samples starting at
+    // viewOffset. Like Demucs's TensorChunk, a segment near the edge of the
+    // view is padded with real audio from 'source' beyond the view where there
+    // is some, zeros beyond that. Results go into 'dest' (viewLength long).
+    const auto overlap = juce::jlimit (0.0, 0.9, options.overlap);
+    const auto stride = juce::jmax (1, (int) ((1.0 - overlap) * segment));
     const auto half = segment / 2;
     std::vector<float> weight ((size_t) segment);
     for (int i = 0; i < segment; ++i)
@@ -150,87 +208,173 @@ juce::Result StemSeparator::separate (OnnxEngine& engine, const juce::AudioBuffe
     for (auto& w : weight)
         w /= maxWeight;
 
-    std::vector<juce::AudioBuffer<float>> out ((size_t) numSources);
-    for (auto& buffer : out)
+    // Spectrogram work runs on several threads; each has its own scratch.
+    const auto workers = juce::jlimit (1, 8, options.helperThreads > 0 ? options.helperThreads
+                                                                        : juce::SystemStats::getNumCpus());
+    std::vector<std::unique_ptr<DemucsSpectrogram>> spectrograms;
+    std::vector<std::vector<float>> rebuilt;
+    for (int w = 0; w < workers; ++w)
     {
-        buffer.setSize (2, modelLength);
-        buffer.clear();
+        spectrograms.push_back (std::make_unique<DemucsSpectrogram>());
+        rebuilt.emplace_back ((size_t) segment);
     }
-    std::vector<double> sumWeight ((size_t) modelLength, 0.0);
 
-    DemucsSpectrogram spectrogram;
     std::vector<float> segmentMix ((size_t) segment * 2);
     std::vector<float> mag ((size_t) (4 * bins * frames));
     std::vector<float> specOut, timeOut;
-    std::vector<float> rebuilt ((size_t) segment);
 
-    const auto numSegments = (modelLength + stride - 1) / stride;
+    const auto shifts = juce::jlimit (0, 8, options.shifts);
+    const auto passes = juce::jmax (1, shifts);
+    const auto maxShift = (int) (0.5 * info.sampleRate);
+    const auto passLength = [&] (int pass) { return shifts > 0 ? modelLength + maxShift - shiftOffset (pass, shifts, maxShift) : modelLength; };
+
+    int totalSegments = 0;
+    for (int pass = 0; pass < passes; ++pass)
+        totalSegments += (passLength (pass) + stride - 1) / stride;
+
     int done = 0;
 
-    for (int offset = 0; offset < modelLength; offset += stride)
+    auto runPass = [&] (const juce::AudioBuffer<float>& source, int viewOffset, int viewLength,
+                        std::vector<juce::AudioBuffer<float>>& dest) -> juce::Result
     {
-        if (shouldAbort && shouldAbort())
-            return juce::Result::fail ("Cancelled");
+        const auto sourceLength = source.getNumSamples();
+        std::vector<double> sumWeight ((size_t) viewLength, 0.0);
 
-        // Pad the chunk to a full segment using the real neighbouring audio
-        // (zeros beyond the track), centred like Demucs's TensorChunk.padded().
-        const auto chunkLength = juce::jmin (segment, modelLength - offset);
-        const auto delta = segment - chunkLength;
-        const auto start = offset - delta / 2;
-
-        for (int ch = 0; ch < 2; ++ch)
+        for (auto& buffer : dest)
         {
-            const auto* x = mix.getReadPointer (ch);
-            auto* dest = segmentMix.data() + (size_t) ch * (size_t) segment;
-            for (int i = 0; i < segment; ++i)
-            {
-                const auto src = start + i;
-                dest[i] = (src >= 0 && src < modelLength) ? x[src] : 0.0f;
-            }
-
-            spectrogram.forward (dest, segment,
-                                 mag.data() + (size_t) (2 * ch)     * (size_t) (bins * frames),
-                                 mag.data() + (size_t) (2 * ch + 1) * (size_t) (bins * frames));
+            buffer.setSize (2, viewLength);
+            buffer.clear();
         }
 
-        if (const auto ran = engine.run (segmentMix.data(), mag.data(), specOut, timeOut); ran.failed())
-            return ran;
-
-        // Each source = time branch + inverse STFT of the frequency branch,
-        // trimmed back to the chunk and blended in.
-        const auto trim = delta / 2;
-        for (int s = 0; s < numSources; ++s)
+        for (int offset = 0; offset < viewLength; offset += stride)
         {
-            for (int ch = 0; ch < 2; ++ch)
+            if (shouldAbort && shouldAbort())
+                return juce::Result::fail ("Cancelled");
+
+            // Pad the chunk to a full segment, centred like TensorChunk.padded().
+            const auto chunkLength = juce::jmin (segment, viewLength - offset);
+            const auto delta = segment - chunkLength;
+            const auto start = viewOffset + offset - delta / 2;
+
+            parallelFor (2, workers, [&] (int ch, int worker)
             {
+                const auto* x = source.getReadPointer (ch);
+                auto* d = segmentMix.data() + (size_t) ch * (size_t) segment;
+                for (int i = 0; i < segment; ++i)
+                {
+                    const auto src = start + i;
+                    d[i] = (src >= 0 && src < sourceLength) ? x[src] : 0.0f;
+                }
+
+                spectrograms[(size_t) worker]->forward (d, segment,
+                                                        mag.data() + (size_t) (2 * ch)     * (size_t) (bins * frames),
+                                                        mag.data() + (size_t) (2 * ch + 1) * (size_t) (bins * frames));
+            });
+
+            const auto runStarted = juce::Time::getMillisecondCounterHiRes();
+            if (const auto ran = engine.run (segmentMix.data(), mag.data(), specOut, timeOut); ran.failed())
+                return ran;
+            const auto runSeconds = (juce::Time::getMillisecondCounterHiRes() - runStarted) / 1000.0;
+
+            // Each source = time branch + inverse STFT of the frequency branch,
+            // trimmed back to the chunk and blended in.
+            // One task per (source, channel): each writes only its own channel.
+            const auto trim = delta / 2;
+            parallelFor (numSources * 2, workers, [&] (int task, int worker)
+            {
+                const auto s = task / 2, ch = task % 2;
+                auto& scratch = rebuilt[(size_t) worker];
+
                 const auto* time = timeOut.data() + ((size_t) s * 2 + (size_t) ch) * (size_t) segment;
-                std::copy (time, time + segment, rebuilt.begin());
+                std::copy (time, time + segment, scratch.begin());
 
                 const auto* specBase = specOut.data() + ((size_t) s * 4 + (size_t) (2 * ch)) * (size_t) (bins * frames);
-                spectrogram.inverseAdd (specBase, specBase + (size_t) (bins * frames), segment, rebuilt.data());
+                spectrograms[(size_t) worker]->inverseAdd (specBase, specBase + (size_t) (bins * frames), segment, scratch.data());
 
-                auto* dest = out[(size_t) s].getWritePointer (ch);
+                auto* out = dest[(size_t) s].getWritePointer (ch);
                 for (int i = 0; i < chunkLength; ++i)
-                    dest[offset + i] += weight[(size_t) i] * rebuilt[(size_t) (trim + i)];
+                    out[offset + i] += weight[(size_t) i] * scratch[(size_t) (trim + i)];
+            });
+
+            for (int i = 0; i < chunkLength; ++i)
+                sumWeight[(size_t) (offset + i)] += weight[(size_t) i];
+
+            ++done;
+            if (options.onSegment)
+                options.onSegment (done, totalSegments, runSeconds);
+            if (progress)
+                progress ((float) done / (float) totalSegments);
+
+            // Gentle mode: let the GPU rest, in short naps so Cancel stays quick.
+            if (options.pauseRatio > 0.0)
+            {
+                const auto restUntil = juce::Time::getMillisecondCounterHiRes() + runSeconds * options.pauseRatio * 1000.0;
+                while (juce::Time::getMillisecondCounterHiRes() < restUntil)
+                {
+                    if (shouldAbort && shouldAbort())
+                        return juce::Result::fail ("Cancelled");
+                    juce::Thread::sleep (20);
+                }
             }
         }
 
-        for (int i = 0; i < chunkLength; ++i)
-            sumWeight[(size_t) (offset + i)] += weight[(size_t) i];
+        for (auto& buffer : dest)
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                auto* x = buffer.getWritePointer (ch);
+                for (int i = 0; i < viewLength; ++i)
+                    x[i] = (float) (x[i] / sumWeight[(size_t) i]);
+            }
 
-        ++done;
-        if (progress)
-            progress ((float) done / (float) numSegments);
+        return juce::Result::ok();
+    };
+
+    std::vector<juce::AudioBuffer<float>> out ((size_t) numSources);
+
+    if (shifts == 0)
+    {
+        if (const auto r = runPass (mix, 0, modelLength, out); r.failed())
+            return r;
+    }
+    else
+    {
+        // demucs.apply.apply_model with shifts: pad the track by half a second
+        // of silence on each side, run it shifted by 'offset', keep the part
+        // that lines up with the original, and average the passes. (Demucs
+        // picks the offsets at random; Q Stem spreads them evenly, so the
+        // result is the same every time.)
+        juce::AudioBuffer<float> padded (2, modelLength + 2 * maxShift);
+        padded.clear();
+        for (int ch = 0; ch < 2; ++ch)
+            padded.copyFrom (ch, maxShift, mix, ch, 0, modelLength);
+
+        for (auto& buffer : out)
+        {
+            buffer.setSize (2, modelLength);
+            buffer.clear();
+        }
+
+        std::vector<juce::AudioBuffer<float>> passOut ((size_t) numSources);
+        for (int pass = 0; pass < shifts; ++pass)
+        {
+            const auto offset = shiftOffset (pass, shifts, maxShift);
+            if (const auto r = runPass (padded, offset, passLength (pass), passOut); r.failed())
+                return r;
+
+            for (int s = 0; s < numSources; ++s)
+                for (int ch = 0; ch < 2; ++ch)
+                    out[(size_t) s].addFrom (ch, 0, passOut[(size_t) s], ch, maxShift - offset, modelLength, 1.0f / (float) shifts);
+        }
     }
 
-    // ---- 5. Normalise blending, undo scaling, back to the track's rate ---------
+    // ---- 6. Undo the normalisation, back to the track's rate -------------------
     for (auto& buffer : out)
     {
         for (int ch = 0; ch < 2; ++ch)
         {
             auto* x = buffer.getWritePointer (ch);
             for (int i = 0; i < modelLength; ++i)
-                x[i] = (float) (x[i] / sumWeight[(size_t) i] * std + mean);
+                x[i] = (float) (x[i] * std + mean);
         }
     }
 
