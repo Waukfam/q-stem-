@@ -57,6 +57,10 @@ public:
         shows the loudest sample of the blocks it missed. */
     float takePeakLevel (int channel) noexcept;
 
+    /** Audio callbacks so far: if it stops counting while playing, the audio
+        device (or host) isn't running. */
+    juce::uint32 getCallbackCount() const noexcept { return callbackCount.load (std::memory_order_relaxed); }
+
     /** Live audio settings, published for display in the UI. */
     double getCurrentSampleRate() const noexcept  { return currentSampleRate.load(); }
     int    getCurrentBlockSize()  const noexcept  { return currentBlockSize.load(); }
@@ -70,6 +74,7 @@ private:
     TrackSession session;
 
     std::array<std::atomic<float>, maxMeterChannels> peakLevels {};
+    std::atomic<juce::uint32> callbackCount { 0 };
     std::atomic<double> currentSampleRate { 0.0 };
     std::atomic<int>    currentBlockSize  { 0 };
 

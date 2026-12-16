@@ -41,6 +41,14 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
+; Publisher details shown in the installer's file Properties (Details tab).
+; Note: these don't stop Windows SmartScreen ("Windows protected your PC");
+; only code signing does, see README > Windows SmartScreen.
+VersionInfoVersion={#AppVersion}
+VersionInfoCompany={#AppPublisher}
+VersionInfoProductName={#AppName}
+VersionInfoDescription={#AppName} installer (stem separation and key analysis)
+VersionInfoCopyright=(c) {#AppPublisher}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes

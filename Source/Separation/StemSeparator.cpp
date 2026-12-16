@@ -137,6 +137,92 @@ namespace
     }
 }
 
+/** Steps 1 and 2: resample to the model's rate, normalise like Demucs (mono
+    reference, unbiased std + 1e-8). */
+static juce::AudioBuffer<float> prepareMix (const juce::AudioBuffer<float>& stereo, double sampleRate, double modelRate,
+                                            double& mean, double& std)
+{
+    const auto modelLength = (int) std::llround (stereo.getNumSamples() * modelRate / sampleRate);
+    auto mix = StemSeparator::resample (stereo, sampleRate, modelRate, modelLength);
+
+    double sum = 0.0;
+    for (int i = 0; i < modelLength; ++i)
+        sum += 0.5 * ((double) mix.getSample (0, i) + mix.getSample (1, i));
+    mean = sum / juce::jmax (1, modelLength);
+
+    double squares = 0.0;
+    for (int i = 0; i < modelLength; ++i)
+    {
+        const auto d = 0.5 * ((double) mix.getSample (0, i) + mix.getSample (1, i)) - mean;
+        squares += d * d;
+    }
+    std = std::sqrt (squares / juce::jmax (1, modelLength - 1)) + 1.0e-8;
+
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        auto* x = mix.getWritePointer (ch);
+        for (int i = 0; i < modelLength; ++i)
+            x[i] = (float) ((x[i] - mean) / std);
+    }
+    return mix;
+}
+
+juce::Result StemSeparator::compareEngines (OnnxEngine& a, OnnxEngine& b, const juce::AudioBuffer<float>& stereo,
+                                            double sampleRate, double& relativeError)
+{
+    relativeError = 1.0;
+    if (! a.isLoaded() || ! b.isLoaded())
+        return juce::Result::fail ("model not loaded");
+
+    const auto& info = a.getModelInfo();
+    const auto segment = info.segmentSamples;
+    const auto frames = DemucsSpectrogram::numFrames (segment);
+    const auto bins = DemucsSpectrogram::numBins;
+
+    double mean = 0.0, std = 1.0;
+    const auto mix = prepareMix (stereo, sampleRate, info.sampleRate, mean, std);
+
+    // One segment from the middle of the track: real music, not a fade-in.
+    const auto start = juce::jmax (0, mix.getNumSamples() / 2 - segment / 2);
+    std::vector<float> segmentMix ((size_t) segment * 2, 0.0f);
+    std::vector<float> mag ((size_t) (4 * bins * frames));
+    DemucsSpectrogram spectrogram;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        auto* d = segmentMix.data() + (size_t) ch * (size_t) segment;
+        for (int i = 0; i < segment && start + i < mix.getNumSamples(); ++i)
+            d[i] = mix.getSample (ch, start + i);
+        spectrogram.forward (d, segment,
+                             mag.data() + (size_t) (2 * ch)     * (size_t) (bins * frames),
+                             mag.data() + (size_t) (2 * ch + 1) * (size_t) (bins * frames));
+    }
+
+    std::vector<float> specA, timeA, specB, timeB;
+    if (const auto r = a.run (segmentMix.data(), mag.data(), specA, timeA); r.failed())  return r;
+    if (const auto r = b.run (segmentMix.data(), mag.data(), specB, timeB); r.failed())  return r;
+    if (specA.size() != specB.size() || timeA.size() != timeB.size())
+        return juce::Result::fail ("output sizes differ");
+
+    double peak = 0.0, diff = 0.0;
+    auto compare = [&] (const std::vector<float>& x, const std::vector<float>& y)
+    {
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            if (! std::isfinite (y[i]))
+            {
+                diff = 1.0e9;   // NaN / infinity from the GPU: clearly wrong
+                continue;
+            }
+            peak = juce::jmax (peak, (double) std::abs (x[i]));
+            diff = juce::jmax (diff, (double) std::abs (x[i] - y[i]));
+        }
+    };
+    compare (timeA, timeB);
+    compare (specA, specB);
+    relativeError = diff / juce::jmax (1.0e-9, peak);
+    return juce::Result::ok();
+}
+
 StemSeparator::Options StemSeparator::Options::forQuality (Quality quality)
 {
     Options o;
@@ -166,31 +252,11 @@ juce::Result StemSeparator::separate (OnnxEngine& engine, const juce::AudioBuffe
     const auto frames = DemucsSpectrogram::numFrames (segment);
     const auto bins = DemucsSpectrogram::numBins;
 
-    // ---- 1. Model sample rate -------------------------------------------------
+    // ---- 1 & 2. Model sample rate, normalised ----------------------------------
     const auto originalLength = stereo.getNumSamples();
-    const auto modelLength = (int) std::llround (originalLength * info.sampleRate / sampleRate);
-    auto mix = resample (stereo, sampleRate, info.sampleRate, modelLength);
-
-    // ---- 2. Normalise (Demucs: mono reference, unbiased std + 1e-8) -----------
-    double sum = 0.0;
-    for (int i = 0; i < modelLength; ++i)
-        sum += 0.5 * ((double) mix.getSample (0, i) + mix.getSample (1, i));
-    const auto mean = sum / modelLength;
-
-    double squares = 0.0;
-    for (int i = 0; i < modelLength; ++i)
-    {
-        const auto d = 0.5 * ((double) mix.getSample (0, i) + mix.getSample (1, i)) - mean;
-        squares += d * d;
-    }
-    const auto std = std::sqrt (squares / juce::jmax (1, modelLength - 1)) + 1.0e-8;
-
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        auto* x = mix.getWritePointer (ch);
-        for (int i = 0; i < modelLength; ++i)
-            x[i] = (float) ((x[i] - mean) / std);
-    }
+    double mean = 0.0, std = 1.0;
+    auto mix = prepareMix (stereo, sampleRate, info.sampleRate, mean, std);
+    const auto modelLength = mix.getNumSamples();
 
     // ---- 3 & 4. Overlapping segments, triangular blending ----------------------
     //

@@ -2,6 +2,7 @@
 #include "Separation/DemucsSpectrogram.h"
 #include "Separation/StemSeparator.h"
 #include "Engine/PreviewSource.h"
+#include <juce_audio_devices/juce_audio_devices.h>
 #include "IO/StemExporter.h"
 #include "IO/TagIO.h"
 #include "Separation/SeparationSafety.h"
@@ -224,6 +225,18 @@ public:
             // 20 s: Quick = stride 7.02 s -> 3 segments; High = 2 passes of 20.5 s / 5.85 s -> 4 each.
             compareWith ("quick", StemSeparator::Options::forQuality (StemSeparator::Quality::quick), 3);
             compareWith ("high", StemSeparator::Options::forQuality (StemSeparator::Quality::high), 8);
+
+            beginTest ("GPU accuracy check: two healthy engines agree");
+            {
+                OnnxEngine other;
+                OnnxEngine::Options o;
+                o.cpuThreads = 1;
+                expect (other.load (runtime, dataDir.getChildFile ("htdemucs_tiny_random.onnx"), o).wasOk());
+                double difference = 1.0;
+                expect (StemSeparator::compareEngines (engine, other, mix, 44100.0, difference).wasOk());
+                logMessage ("  difference between two CPU engines: " + juce::String (difference, 9));
+                expectLessThan (difference, 1.0e-4);
+            }
 
             beginTest ("Gentle pacing rests between segments");
             {
@@ -768,6 +781,17 @@ public:
             expect (milder.powerLimit > cap.powerLimit && milder.powerLimit <= 0);
         }
 
+        beginTest ("A card that reports empty clock ranges only gets its power limit lowered");
+        {
+            FakeGpu gpu;
+            gpu.ranges.maxFreqLow = gpu.ranges.maxFreqHigh = 0;
+            gpu.ranges.voltageLow = gpu.ranges.voltageHigh = 0;
+            const auto cap = capFor (gpu.state, gpu.ranges, 0);
+            expect (! cap.hasGfx);
+            expect (cap.hasPower);
+            expectEquals (cap.powerLimit, -20);
+        }
+
         beginTest ("Settings are on disk before the cap, and restored after (factory -> reset)");
         {
             FakeGpu gpu;
@@ -854,3 +878,52 @@ public:
 };
 
 static GpuPowerCapTests gpuPowerCapTests;
+
+//==============================================================================
+/** The app's real playback chain: AudioTransportSource -> PreviewSource,
+    set up exactly as TrackSession does it. */
+class PlaybackChainTests final : public juce::UnitTest
+{
+public:
+    PlaybackChainTests() : juce::UnitTest ("Playback chain", "Q Stem") {}
+
+    void runTest() override
+    {
+        for (const auto deviceRate : { 44100.0, 48000.0 })
+        {
+            beginTest ("A 44.1 kHz track plays through a " + juce::String (deviceRate, 0) + " Hz device");
+
+            const int length = 44100 * 5;
+            auto mix = std::make_shared<juce::AudioBuffer<float>> (2, length);
+            for (int n = 0; n < length; ++n)
+                for (int ch = 0; ch < 2; ++ch)
+                    mix->setSample (ch, n, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 440.0 * n / 44100.0));
+
+            juce::AudioTransportSource transport;
+            transport.prepareToPlay (512, deviceRate);            // device starts first (processor prepareToPlay)
+            auto source = std::make_unique<PreviewSource> (mix);
+            transport.setSource (source.get(), 0, nullptr, 44100.0, 2);   // then a track is loaded
+            transport.setGain (1.0f);
+            transport.start();
+            expect (transport.isPlaying());
+
+            juce::AudioBuffer<float> block (2, 512);
+            double energy = 0.0;
+            for (int i = 0; i < 100; ++i)
+            {
+                block.clear();
+                juce::AudioSourceChannelInfo info (&block, 0, 512);
+                transport.getNextAudioBlock (info);
+                energy += block.getRMSLevel (0, 0, 512);
+            }
+
+            logMessage ("  position " + juce::String (transport.getCurrentPosition(), 3) + " s, mean RMS " + juce::String (energy / 100.0, 3));
+            expectGreaterThan (energy / 100.0, 0.2, "no sound");
+            expectWithinAbsoluteError (transport.getCurrentPosition(), 100.0 * 512.0 / deviceRate, 0.05);
+
+            transport.setSource (nullptr);
+        }
+    }
+};
+
+static PlaybackChainTests playbackChainTests;

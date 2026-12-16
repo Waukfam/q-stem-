@@ -1,4 +1,9 @@
 #include "PluginEditor.h"
+
+#if JucePlugin_Build_Standalone
+ // For the standalone app's audio device (StandalonePluginHolder).
+ #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
+#endif
 #include "UI/Theme.h"
 
 using namespace QStemTheme;
@@ -172,6 +177,33 @@ void QStemEditor::timerCallback()
 
     const auto playing = session.isPlaying();
     playButton.setButtonText (playing ? "Pause" : "Play");
+
+    // ---- No sound? Play is on but the audio device isn't calling us.
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (playing && ! wasPlaying)
+    {
+        playStartedAt = now;
+        restartTried = false;
+    }
+    wasPlaying = playing;
+
+    const auto callbacks = processor.getCallbackCount();
+    if (callbacks != lastCallbackCount)
+    {
+        lastCallbackCount = callbacks;
+        lastCallbackAt = now;
+        if (audioProblem.isNotEmpty())
+        {
+            audioProblem.clear();
+            repaint (footerArea);
+        }
+    }
+    else if (playing && now - juce::jmax (lastCallbackAt, playStartedAt) > 800.0
+             && (audioProblem.isEmpty() || audioProblem.endsWith ("restarting it...")))
+    {
+        audioProblem = describeAudioProblem();
+        repaint (footerArea);
+    }
 
     const auto position = session.getPositionSeconds();
     waveform.setPlayheadSeconds (position);
@@ -362,8 +394,62 @@ juce::String QStemEditor::describeTrackFormat() const
     return parts.joinIntoString (juce::String::fromUTF8 ("  \xc2\xb7  "));
 }
 
+juce::String QStemEditor::outputDescription() const
+{
+   #if JucePlugin_Build_Standalone
+    if (isStandalone())
+        if (auto* holder = juce::StandalonePluginHolder::getInstance())
+        {
+            if (auto* device = holder->deviceManager.getCurrentAudioDevice())
+                return device->getName() + ", " + juce::String (device->getCurrentSampleRate() / 1000.0, 1) + " kHz ("
+                       + device->getTypeName() + ")";
+            return "none selected";
+        }
+   #endif
+    return {};
+}
+
+juce::String QStemEditor::describeAudioProblem()
+{
+   #if JucePlugin_Build_Standalone
+    if (isStandalone())
+    {
+        if (auto* holder = juce::StandalonePluginHolder::getInstance())
+        {
+            auto& devices = holder->deviceManager;
+            auto* device = devices.getCurrentAudioDevice();
+
+            if (device == nullptr)
+                return "No sound: no audio output is selected. Click Options (top left) > Audio/MIDI Settings and pick your interface.";
+
+            const auto name = device->getName();
+
+            // One automatic retry: reopen the same device.
+            if (! restartTried)
+            {
+                restartTried = true;
+                devices.closeAudioDevice();
+                devices.restartLastAudioDevice();
+                lastCallbackAt = juce::Time::getMillisecondCounterHiRes();
+                return "No sound from " + name + ": restarting it...";
+            }
+
+            return "No sound: " + name + " isn't running for Q Stem. It may be in use by another program "
+                   "(e.g. Studio Pro on the same ASIO driver): close that, or pick the output again in "
+                   "Options (top left) > Audio/MIDI Settings.";
+        }
+    }
+   #endif
+
+    return "No sound: the host isn't processing audio for Q Stem. Make sure the audio engine is running "
+           "and the track Q Stem is on is playing out.";
+}
+
 juce::String QStemEditor::statusText() const
 {
+    if (audioProblem.isNotEmpty())
+        return audioProblem;
+
     if (transientStatus.isNotEmpty())
         return transientStatus;
 
@@ -403,7 +489,8 @@ juce::String QStemEditor::statusText() const
         case Stage::loading:   return "Loading " + state.file.getFileName() + "...";
         case Stage::analysing: return "Analysing BPM and key...";
         case Stage::failed:    return "Couldn't open the track.";
-        case Stage::ready:     return "Ready." + juce::String (isStandalone() ? " Space bar plays and pauses." : "");
+        case Stage::ready:
+            return "Ready." + juce::String (isStandalone() ? " Space bar plays and pauses.  Output: " + outputDescription() : juce::String());
         case Stage::empty:     break;
     }
 
@@ -515,7 +602,8 @@ void QStemEditor::paint (juce::Graphics& g)
         if (openReportButton.isVisible())   area.removeFromRight (openReportButton.getWidth() + 10);
 
         g.setFont (font (13.5f));
-        g.setColour (session.getState().stage == Stage::failed || session.getBatchCompare().getProgress().error.isNotEmpty()
+        g.setColour (audioProblem.isNotEmpty() || session.getState().stage == Stage::failed
+                         || session.getBatchCompare().getProgress().error.isNotEmpty()
                          ? clip : textPrimary);
         g.drawText (statusText(), area, juce::Justification::centredLeft, true);
     }

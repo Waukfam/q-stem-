@@ -58,6 +58,7 @@ bool QStemProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 void QStemProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
+    callbackCount.fetch_add (1, std::memory_order_relaxed);
 
     const auto numInputs  = getTotalNumInputChannels();
     const auto numOutputs = getTotalNumOutputChannels();

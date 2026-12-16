@@ -193,6 +193,8 @@ private:
     std::array<bool, PreviewSource::maxStems> stemMuted {}, stemSoloed {};
     std::shared_ptr<OnnxEngine> engine;
     int engineSettingsKey = -1;   // processor + threads 'engine' was created for
+    // Set once the GPU engine's results have been checked against the CPU.
+    std::shared_ptr<std::atomic<bool>> engineVerified = std::make_shared<std::atomic<bool>> (false);
     std::shared_ptr<std::atomic<bool>> separationAbort;
     int separationCounter = 0, separationGeneration = -1;   // like 'generation', for separation results
     juce::ThreadPool separationPool { juce::ThreadPoolOptions{}.withThreadName ("Q Stem separation")

@@ -153,7 +153,12 @@ namespace GpuAdlx
                 && ADLX_SUCCEEDED (d.gfx->GetGPUVoltageRange (&voltRange))
                 && ADLX_SUCCEEDED (d.gfx->GetGPUMinFrequency (&minF))
                 && ADLX_SUCCEEDED (d.gfx->GetGPUMaxFrequency (&maxF))
-                && ADLX_SUCCEEDED (d.gfx->GetGPUVoltage (&volt)))
+                && ADLX_SUCCEEDED (d.gfx->GetGPUVoltage (&volt))
+                // Some cards report empty ranges (0-0): treat as not supported
+                // rather than setting a 0 MHz clock.
+                && maxRange.maxValue > maxRange.minValue && maxRange.minValue > 0
+                && voltRange.maxValue > voltRange.minValue && voltRange.minValue > 0
+                && maxF > 0 && volt > 0)
             {
                 v.hasGfx = true;
                 v.minFreq = minF;  v.maxFreq = maxF;  v.voltage = volt;

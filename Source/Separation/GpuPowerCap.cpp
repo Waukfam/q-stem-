@@ -41,7 +41,11 @@ namespace GpuPowerCap
         cap.hasGfx = current.hasGfx;
         cap.hasPower = current.hasPower;
 
-        if (current.hasGfx)
+        // Only touch clocks/voltage when the driver gave real ranges.
+        cap.hasGfx = current.hasGfx && r.maxFreqHigh > r.maxFreqLow && r.maxFreqLow > 0
+                     && r.voltageHigh > r.voltageLow && r.voltageLow > 0 && current.maxFreq > 0;
+
+        if (cap.hasGfx)
         {
             cap.maxFreq = juce::jlimit (r.maxFreqLow, r.maxFreqHigh, towards (r.maxFreqLow, current.maxFreq));
             // The minimum clock must stay below the maximum.
@@ -154,6 +158,8 @@ namespace GpuPowerCap
             return juce::Result::fail ("this graphics card doesn't allow its clocks or power limit to be changed");
 
         log ("Graphics card: " + backend.gpuName() + (saved.atFactory ? " (factory settings)" : " (custom settings)"));
+        if (! saved.hasGfx)
+            log ("  clock/voltage tuning: not available for this card; using the power limit only");
         log ("  now: max " + juce::String (saved.maxFreq) + " MHz (allowed " + juce::String (ranges.maxFreqLow) + "-"
              + juce::String (ranges.maxFreqHigh) + "), " + juce::String (saved.voltage) + " mV (" + juce::String (ranges.voltageLow)
              + "-" + juce::String (ranges.voltageHigh) + "), power limit " + juce::String (saved.powerLimit) + "% ("
