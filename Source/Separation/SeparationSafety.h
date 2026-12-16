@@ -9,8 +9,11 @@
     1. Processor setting (shared by the app and the plugin):
          CPU (full)   the default. All physical cores, no busy-waiting.
          CPU (light)  half the cores: leaves room for a DAW that's playing.
-         GPU (fast)   DirectML on the graphics card. Needs a power supply that
-                      can take the card at full load (see the crash guard).
+         GPU (gentle) the graphics card with its clocks, voltage and power
+                      limit turned right down for the run (AMD cards, via the
+                      driver's ADLX toolkit), resting between segments. For
+                      power supplies that can't feed the card at full load.
+         GPU (fast)   DirectML on the graphics card at full power.
 
     2. Crash guard. Right before Q Stem touches the GPU it writes a small
        marker file to disk, and removes it when the GPU work ends (finished,
@@ -27,7 +30,31 @@
 */
 namespace SeparationSafety
 {
-    enum class Processor { cpuFull, cpuLight, gpu };
+    enum class Processor { cpuFull, cpuLight, gpuGentle, gpu };
+
+    inline bool usesGpu (Processor p) noexcept   { return p == Processor::gpu || p == Processor::gpuGentle; }
+
+    /** Quick / Standard / High (StemSeparator::Quality). */
+    int getQuality();            // 0 quick, 1 standard (default), 2 high
+    void setQuality (int);
+
+    /** Stem files: 16, 24 (default) or 32 (float). */
+    int getExportBits();
+    void setExportBits (int);
+
+    /** 0 off, 1 TPDF (default), 2 TPDF + noise shaping. Only for 16/24-bit. */
+    int getDither();
+    void setDither (int);
+
+    /** For other modules that hand state between processes / boots. */
+    int currentProcessId();
+    double currentBootTime();
+    /** True if that process is still running in this boot session. */
+    bool isLiveProcess (int pid, double bootTime);
+
+    /** Shared key/value settings (Separation.settings), for other modules. */
+    juce::String getSetting (const juce::String& key, const juce::String& fallback = {});
+    void setSetting (const juce::String& key, const juce::String& value);
 
     Processor getProcessor();
     void setProcessor (Processor);
@@ -53,9 +80,13 @@ namespace SeparationSafety
     void noteGpuRunCompleted();
 
     /** CPU threads for separation with this processor setting:
-        full = all physical cores (max 16), light / gpu = half (min 1, max 8).
+        full = all physical cores (max 16), light / GPU = half (min 1, max 8).
         QSTEM_CPU_THREADS overrides. */
     int cpuThreads (Processor);
+
+    /** Threads for the spectrogram work around the model: light = half,
+        everything else = all logical cores (max 8). */
+    int helperThreads (Processor);
 
     //==========================================================================
     juce::File logFolder();

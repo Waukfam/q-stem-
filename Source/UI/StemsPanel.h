@@ -60,13 +60,15 @@ private:
 
     int sessionIndexOf (const Lane&) const;   // -1 before separation
     juce::String statusText() const;
+    void showOptionsMenu();
 
     TrackSession& session;
 
     juce::TextButton separateButton { "Separate stems" };
     juce::TextButton cancelButton   { "Cancel" };
-    juce::TextButton folderButton   { "Open folder" };
+    juce::TextButton folderButton   { "Folder" };
     juce::TextButton logButton      { "Log" };
+    juce::TextButton optionsButton  { "Options" };
     juce::ComboBox processorBox;
     juce::String crashNotice;   // shown after a GPU run restarted the PC
     DragHandle dragAll { "Drag all", "Drag all four stems into Studio Pro (one track each) or into a folder" };
