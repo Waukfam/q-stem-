@@ -15,6 +15,11 @@ public:
     void setOverview (std::shared_ptr<const TrackSession::Overview>, double lengthSeconds);
     void setPlayheadSeconds (double seconds);
 
+    /** Stem lanes use their own colour, no time ruler, and dim when muted. */
+    void setWaveColour (juce::Colour);
+    void setShowsRuler (bool);
+    void setDimmed (bool);
+
     /** Called with the clicked position, in seconds. */
     std::function<void (double)> onSeek;
 
@@ -31,6 +36,9 @@ private:
     std::shared_ptr<const TrackSession::Overview> overview;
     double lengthSeconds = 0.0;
     double playheadSeconds = 0.0;
+    juce::Colour waveColour;
+    bool showsRuler = true, dimmed = false;
+    int rulerSpace() const noexcept                 { return showsRuler ? 16 : 0; }
 
     juce::Path cachedPath;   // rebuilt only when size or audio changes
 

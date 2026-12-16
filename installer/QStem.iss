@@ -7,6 +7,9 @@
 ;  Installs:
 ;    - Q Stem.vst3  ->  C:\Program Files\Common Files\VST3\   (where every DAW looks)
 ;    - Q Stem.exe   ->  C:\Program Files\Q Stem\              (standalone app)
+;    - Runtime\     ->  C:\Program Files\Q Stem\Runtime\      (ONNX Runtime + DirectML, for the GPU)
+;    - Models\      ->  C:\Program Files\Q Stem\Models\       (HTDemucs stem separation model)
+;      The plugin finds these through the Program Files folder too.
 ;    - A Start menu shortcut, and an optional desktop shortcut
 ; =============================================================================
 
@@ -16,6 +19,10 @@
 
 #ifndef ArtefactsDir
   #define ArtefactsDir "..\build\QStem_artefacts\Release"
+#endif
+
+#ifndef BundleDir
+  #define BundleDir "..\bundle"
 #endif
 
 #ifndef OutputDir
@@ -59,12 +66,16 @@ Name: "desktopicon"; Description: "Create a desktop shortcut for the standalone 
 [InstallDelete]
 ; Remove the previous plugin bundle first so no stale files linger after upgrades.
 Type: filesandordirs; Name: "{commoncf64}\VST3\{#AppName}.vst3"
+Type: filesandordirs; Name: "{app}\Runtime"
 
 [Files]
 ; VST3 plugin bundle (a folder), copied whole.
 Source: "{#ArtefactsDir}\VST3\{#AppName}.vst3\*"; DestDir: "{commoncf64}\VST3\{#AppName}.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Standalone app
 Source: "{#ArtefactsDir}\Standalone\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+; Separation runtime and model (shared by the app and the plugin)
+Source: "{#BundleDir}\Runtime\*"; DestDir: "{app}\Runtime"; Flags: ignoreversion
+Source: "{#BundleDir}\Models\htdemucs.onnx"; DestDir: "{app}\Models"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
@@ -73,6 +84,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{commoncf64}\VST3\{#AppName}.vst3"
+Type: filesandordirs; Name: "{app}\Runtime"
+Type: filesandordirs; Name: "{app}\Models"
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "Open Q Stem now"; Flags: nowait postinstall skipifsilent unchecked

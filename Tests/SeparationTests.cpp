@@ -1,0 +1,446 @@
+#include <juce_core/juce_core.h>
+#include "Separation/DemucsSpectrogram.h"
+#include "Separation/StemSeparator.h"
+#include "Engine/PreviewSource.h"
+#include "IO/StemExporter.h"
+#include "IO/TagIO.h"
+#include <cmath>
+#include <vector>
+
+namespace
+{
+    /** Same deterministic test signal as the NumPy reference values below. */
+    std::vector<float> testSignal (int length)
+    {
+        std::vector<float> x ((size_t) length);
+        const auto twoPi = juce::MathConstants<double>::twoPi;
+        for (int n = 0; n < length; ++n)
+        {
+            const auto t = n / 44100.0;
+            x[(size_t) n] = (float) (0.5 * std::sin (twoPi * 440.0 * t)
+                                     + 0.25 * std::sin (twoPi * 1234.5 * t + 0.3)
+                                     + 0.1 * std::sin (twoPi * 7000.25 * t));
+        }
+        return x;
+    }
+}
+
+class DemucsSpectrogramTests final : public juce::UnitTest
+{
+public:
+    DemucsSpectrogramTests() : juce::UnitTest ("Demucs spectrogram", "Q Stem") {}
+
+    void runTest() override
+    {
+        // Reference values from tools/export_htdemucs_onnx.py (demucs_stft /
+        // demucs_istft), which is itself checked against PyTorch.
+        struct Bin { int bin, frame; float re, im; };
+
+        for (auto length : { 343980, 20000 })
+        {
+            beginTest ("STFT matches the NumPy/PyTorch reference, length " + juce::String (length));
+
+            const auto x = testSignal (length);
+            const auto frames = DemucsSpectrogram::numFrames (length);
+            expectEquals (frames, length == 343980 ? 336 : 20);
+
+            std::vector<float> re ((size_t) (DemucsSpectrogram::numBins * frames)), im (re.size());
+            DemucsSpectrogram spec;
+            spec.forward (x.data(), length, re.data(), im.data());
+
+            const std::vector<Bin> reference = length == 343980
+                ? std::vector<Bin> { { 20, 0, -0.319803f, -0.003863f }, { 20, 5, -0.000109f, 0.000039f },
+                                     { 41, 100, 7.703422f, 1.792932f }, { 115, 7, -0.820892f, 3.618843f },
+                                     { 650, 12, -1.422911f, -0.654282f }, { 2047, 1, -0.000148f, -0.000148f },
+                                     { 0, 4, 0.000004f, 0.000000f } }
+                : std::vector<Bin> { { 20, 0, -0.319803f, -0.003863f }, { 41, 3, 7.897418f, 0.433632f },
+                                     { 115, 7, -0.820892f, 3.618843f }, { 650, 12, -1.422911f, -0.654282f } };
+
+            for (const auto& r : reference)
+            {
+                const auto i = (size_t) r.bin * (size_t) frames + (size_t) r.frame;
+                expectWithinAbsoluteError (re[i], r.re, 2.0e-3f, "re bin " + juce::String (r.bin) + " frame " + juce::String (r.frame));
+                expectWithinAbsoluteError (im[i], r.im, 2.0e-3f, "im bin " + juce::String (r.bin) + " frame " + juce::String (r.frame));
+            }
+
+            beginTest ("Inverse STFT matches the reference, length " + juce::String (length));
+
+            std::vector<float> y ((size_t) length, 0.0f);
+            spec.inverseAdd (re.data(), im.data(), length, y.data());
+
+            // Demucs's STFT drops edge frames, so only the middle reconstructs
+            // perfectly; the edges must match Demucs's own (imperfect) values.
+            float middleError = 0.0f;
+            for (int n = 3000; n < length - 3000; ++n)
+                middleError = juce::jmax (middleError, std::abs (y[(size_t) n] - x[(size_t) n]));
+            expectLessThan (middleError, 1.0e-4f, "round trip in the middle");
+
+            const float edge343980[] = { 0.234328f, 0.088483f, 0.013054f, 0.233128f, -0.228172f };
+            const float edge20000[]  = { 0.234328f, 0.088483f, 0.013054f, -0.425168f, 0.043324f };
+            const auto* edge = length == 343980 ? edge343980 : edge20000;
+            const int positions[] = { 10, 500, 1500, length - 1500, length - 10 };
+            for (int i = 0; i < 5; ++i)
+                expectWithinAbsoluteError (y[(size_t) positions[i]], edge[i], 1.0e-3f, "edge sample " + juce::String (positions[i]));
+        }
+    }
+};
+
+static DemucsSpectrogramTests demucsSpectrogramTests;
+
+//==============================================================================
+class StemSeparatorTests final : public juce::UnitTest
+{
+public:
+    StemSeparatorTests() : juce::UnitTest ("Stem separation", "Q Stem") {}
+
+    void runTest() override
+    {
+        beginTest ("Resampling is accurate and aligned");
+        {
+            for (auto rates : { std::pair<double, double> { 48000.0, 44100.0 }, { 44100.0, 48000.0 }, { 96000.0, 44100.0 } })
+            {
+                const auto [from, to] = rates;
+                const int inLength = (int) from * 2;
+                juce::AudioBuffer<float> in (1, inLength);
+                for (int n = 0; n < inLength; ++n)
+                    in.setSample (0, n, (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * n / from));
+
+                const auto outLength = (int) std::llround (inLength * to / from);
+                const auto out = StemSeparator::resample (in, from, to, outLength);
+                expectEquals (out.getNumSamples(), outLength);
+
+                float maxError = 0.0f;
+                for (int k = 2000; k < outLength - 2000; ++k)
+                    maxError = juce::jmax (maxError, std::abs (out.getSample (0, k)
+                                                               - (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * k / to)));
+                logMessage ("  " + juce::String (from, 0) + " -> " + juce::String (to, 0) + " max error " + juce::String (maxError, 6));
+                expectLessThan (maxError, 2.0e-3f, "resampling error too large");
+            }
+        }
+
+        // The full pipeline against PyTorch's demucs.apply_model, using a tiny
+        // random-weight HTDemucs with the real model's shapes. Needs the ONNX
+        // Runtime library (QSTEM_ORT_LIBRARY); CI always provides it.
+        beginTest ("Separation matches Demucs (PyTorch) on the tiny test model");
+        {
+            const auto runtime = OnnxEngine::findRuntimeLibrary();
+            if (! runtime.existsAsFile())
+            {
+                logMessage ("  SKIPPED: no ONNX Runtime at " + runtime.getFullPathName() + " (set QSTEM_ORT_LIBRARY)");
+                return;
+            }
+
+            const auto dataDir = juce::File (QSTEM_TEST_DATA_DIR);
+            OnnxEngine engine;
+            const auto loaded = engine.load (runtime, dataDir.getChildFile ("htdemucs_tiny_random.onnx"), false);
+            expect (loaded.wasOk(), loaded.getErrorMessage());
+            if (loaded.failed())
+                return;
+
+            expectEquals (engine.getModelInfo().sources.joinIntoString (","), juce::String ("drums,bass,other,vocals"));
+            expectEquals (engine.getModelInfo().segmentSamples, 343980);
+
+            // Same signal as the reference script.
+            const int length = 882000;
+            juce::AudioBuffer<float> mix (2, length);
+            const auto twoPi = juce::MathConstants<double>::twoPi;
+            for (int n = 0; n < length; ++n)
+            {
+                const auto t = n / 44100.0;
+                const auto gate = std::fmod (t, 0.5) < 0.1 ? 1.0 : 0.0;
+                mix.setSample (0, n, (float) (0.4 * std::sin (twoPi * 110.0 * t) + 0.2 * std::sin (twoPi * 523.25 * t)
+                                              + 0.1 * std::sin (twoPi * 3000.0 * t) * gate));
+                mix.setSample (1, n, (float) (0.4 * std::sin (twoPi * 110.0 * t + 0.5) + 0.2 * std::sin (twoPi * 659.25 * t)
+                                              + 0.1 * std::sin (twoPi * 3000.0 * t + 1.0) * gate));
+            }
+
+            StemSeparator::Stems stems;
+            int progressCalls = 0;
+            const auto result = StemSeparator::separate (engine, mix, 44100.0, stems, [&] (float) { ++progressCalls; });
+            expect (result.wasOk(), result.getErrorMessage());
+            if (result.failed())
+                return;
+
+            logMessage ("  " + juce::String (stems.segments) + " segments in " + juce::String (stems.processingSeconds, 2)
+                        + " s on " + stems.device);
+            expectEquals (stems.segments, 4);
+            expectEquals (progressCalls, 4);
+            expectEquals ((int) stems.audio.size(), 4);
+
+            juce::MemoryBlock referenceData;
+            expect (dataDir.getChildFile ("tiny_reference_every50.f32").loadFileAsData (referenceData));
+            const auto* reference = static_cast<const float*> (referenceData.getData());
+            const int every = 50, points = length / every;   // [4][2][points]
+
+            float maxRef = 0.0f, maxError = 0.0f;
+            for (int s = 0; s < 4; ++s)
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int i = 0; i < points; ++i)
+                    {
+                        const auto r = reference[((size_t) s * 2 + (size_t) ch) * (size_t) points + (size_t) i];
+                        const auto v = stems.audio[(size_t) s].getSample (ch, i * every);
+                        maxRef = juce::jmax (maxRef, std::abs (r));
+                        maxError = juce::jmax (maxError, std::abs (v - r));
+                    }
+
+            logMessage ("  max error " + juce::String (maxError, 7) + " (reference peak " + juce::String (maxRef, 4) + ")");
+            expectLessThan (maxError / maxRef, 2.0e-3f, "C++ separation differs from Demucs");
+
+            beginTest ("48 kHz tracks come back at 48 kHz, same length");
+            const auto mix48 = StemSeparator::resample (mix, 44100.0, 48000.0, 960000);
+            StemSeparator::Stems stems48;
+            expect (StemSeparator::separate (engine, mix48, 48000.0, stems48).wasOk());
+            expectEquals (stems48.audio[0].getNumSamples(), 960000);
+            expectEquals (stems48.sampleRate, 48000.0);
+
+            beginTest ("Separation can be cancelled");
+            StemSeparator::Stems cancelled;
+            int calls = 0;
+            const auto stopped = StemSeparator::separate (engine, mix, 44100.0, cancelled, {}, [&] { return ++calls > 1; });
+            expect (stopped.failed());
+        }
+
+        // The real HTDemucs model that ships in the installer (CI exports it
+        // and sets QSTEM_REAL_MODEL). Checks it loads in the bundled runtime
+        // and behaves like a separator: the four stems add back up to the mix.
+        beginTest ("The shipped model separates a groove (stems sum to the mix)");
+        {
+            const juce::File model (juce::SystemStats::getEnvironmentVariable ("QSTEM_REAL_MODEL", {}));
+            const auto runtime = OnnxEngine::findRuntimeLibrary();
+            if (! model.existsAsFile() || ! runtime.existsAsFile())
+            {
+                logMessage ("  SKIPPED: set QSTEM_REAL_MODEL and QSTEM_ORT_LIBRARY to run this");
+                return;
+            }
+
+            OnnxEngine engine;
+            const auto loaded = engine.load (runtime, model, false);
+            expect (loaded.wasOk(), loaded.getErrorMessage());
+            if (loaded.failed())
+                return;
+
+            expectEquals (engine.getModelInfo().sources.joinIntoString (","), juce::String ("drums,bass,other,vocals"));
+
+            // 12 s at 48 kHz (so resampling is exercised too): kick, hats, bass, chords.
+            const double sr = 48000.0;
+            const int length = (int) (12.0 * sr);
+            juce::AudioBuffer<float> mix (2, length);
+            juce::Random random (3);
+            const auto twoPi = juce::MathConstants<double>::twoPi;
+            const double beat = 60.0 / 124.0;
+            for (int n = 0; n < length; ++n)
+            {
+                const auto t = n / sr;
+                const auto ph = std::fmod (t, beat) / beat;
+                const auto offPh = std::fmod (t + beat / 2.0, beat) / beat;
+                const auto kick = std::sin (twoPi * (50.0 + 120.0 * std::exp (-ph * 20.0)) * t) * std::exp (-ph * 8.0);
+                const auto hat = (random.nextDouble() * 2.0 - 1.0) * std::exp (-offPh * 40.0) * 0.15;
+                const auto bass = 0.25 * std::sin (twoPi * 73.42 * t) * (std::fmod (t, beat / 2.0) < beat * 0.3 ? 1.0 : 0.0);
+                const auto chords = 0.06 * (std::sin (twoPi * 293.66 * t) + std::sin (twoPi * 349.23 * t) + std::sin (twoPi * 440.0 * t));
+                const auto v = (float) (0.5 * kick + hat + bass + chords) * 0.8f;
+                mix.setSample (0, n, v);
+                mix.setSample (1, n, v);
+            }
+
+            StemSeparator::Stems stems;
+            const auto result = StemSeparator::separate (engine, mix, sr, stems);
+            expect (result.wasOk(), result.getErrorMessage());
+            if (result.failed())
+                return;
+
+            logMessage ("  " + juce::String (stems.segments) + " segments in " + juce::String (stems.processingSeconds, 1)
+                        + " s on " + stems.device + " ("
+                        + juce::String (juce::roundToInt (stems.processingSeconds / (length / sr) * 240.0)) + " s per 4-minute track at this speed)");
+
+            double mixEnergy = 0.0, errorEnergy = 0.0;
+            std::array<double, 4> stemEnergy {};
+            for (int ch = 0; ch < 2; ++ch)
+                for (int n = 0; n < length; ++n)
+                {
+                    double sum = 0.0;
+                    for (size_t s = 0; s < 4; ++s)
+                    {
+                        const auto v = (double) stems.audio[s].getSample (ch, n);
+                        sum += v;
+                        stemEnergy[s] += v * v;
+                    }
+                    const auto m = (double) mix.getSample (ch, n);
+                    mixEnergy += m * m;
+                    errorEnergy += (sum - m) * (sum - m);
+                }
+
+            const auto snr = 10.0 * std::log10 (mixEnergy / juce::jmax (1.0e-12, errorEnergy));
+            logMessage ("  stems sum to the mix within " + juce::String (snr, 1) + " dB; energy share drums/bass/other/vocals: "
+                        + juce::String (stemEnergy[0] / mixEnergy, 2) + " / " + juce::String (stemEnergy[1] / mixEnergy, 2) + " / "
+                        + juce::String (stemEnergy[2] / mixEnergy, 2) + " / " + juce::String (stemEnergy[3] / mixEnergy, 2));
+            expectGreaterThan (snr, 12.0, "stems don't add up to the original");
+            // A drum-and-bass-heavy groove with no singing: drums carry the most
+            // energy, and vocals carry almost none.
+            expectGreaterThan (stemEnergy[0], stemEnergy[3] * 4.0, "drums should dominate vocals on an instrumental groove");
+        }
+    }
+};
+
+static StemSeparatorTests stemSeparatorTests;
+
+//==============================================================================
+class StemPreviewAndExportTests final : public juce::UnitTest
+{
+public:
+    StemPreviewAndExportTests() : juce::UnitTest ("Stem preview and export", "Q Stem") {}
+
+    static juce::AudioBuffer<float> constant (float value, int length)
+    {
+        juce::AudioBuffer<float> b (2, length);
+        for (int ch = 0; ch < 2; ++ch)
+            juce::FloatVectorOperations::fill (b.getWritePointer (ch), value, length);
+        return b;
+    }
+
+    /** Renders two blocks; returns the last sample of the second (after any ramp). */
+    static float render (PreviewSource& source, juce::int64 at = 0)
+    {
+        juce::AudioBuffer<float> out (2, 256);
+        source.setNextReadPosition (at);
+        for (int i = 0; i < 2; ++i)
+            source.getNextAudioBlock (juce::AudioSourceChannelInfo (out));
+        return out.getSample (1, 255);
+    }
+
+    void runTest() override
+    {
+        beginTest ("Preview plays the original until a stem is muted or soloed");
+        {
+            const int length = 4096;
+            auto mix = std::make_shared<juce::AudioBuffer<float>> (constant (0.5f, length));
+            PreviewSource source (mix);
+            expectWithinAbsoluteError (render (source), 0.5f, 1.0e-6f);
+
+            auto stems = std::make_shared<PreviewSource::StemAudio>();
+            stems->push_back (constant (0.1f, length));
+            stems->push_back (constant (0.2f, length));
+            stems->push_back (constant (0.3f, length));
+            source.setStems (stems);
+
+            std::array<bool, PreviewSource::maxStems> audible {};
+            source.setAudible (true, audible);
+            expectWithinAbsoluteError (render (source), 0.5f, 1.0e-6f);
+
+            audible[1] = true;   // solo stem 1
+            source.setAudible (false, audible);
+            expectWithinAbsoluteError (render (source), 0.2f, 1.0e-6f);
+
+            audible[0] = audible[2] = true;   // everything but... all three
+            source.setAudible (false, audible);
+            expectWithinAbsoluteError (render (source), 0.6f, 1.0e-6f);
+
+            beginTest ("Switching is ramped (no clicks)");
+            audible.fill (false);
+            audible[2] = true;
+            source.setAudible (false, audible);
+            juce::AudioBuffer<float> out (2, 256);
+            source.setNextReadPosition (0);
+            source.getNextAudioBlock (juce::AudioSourceChannelInfo (out));
+            // From 0.6 to 0.3 across the block: first sample near 0.6, last near 0.3.
+            expectWithinAbsoluteError (out.getSample (0, 0), 0.6f, 0.01f);
+            expectWithinAbsoluteError (out.getSample (0, 255), 0.3f, 0.01f);
+            float maxStep = 0.0f;
+            for (int i = 1; i < 256; ++i)
+                maxStep = juce::jmax (maxStep, std::abs (out.getSample (0, i) - out.getSample (0, i - 1)));
+            expectLessThan (maxStep, 0.01f);
+
+            beginTest ("Preview stops cleanly at the end of the track");
+            juce::AudioBuffer<float> tail (2, 256);
+            tail.clear();
+            source.setNextReadPosition (length - 100);
+            source.getNextAudioBlock (juce::AudioSourceChannelInfo (tail));
+            expectWithinAbsoluteError (tail.getSample (0, 99), 0.3f, 1.0e-6f);
+            expectEquals (tail.getSample (0, 100), 0.0f);
+            expectEquals (source.getNextReadPosition(), (juce::int64) length + 156);
+        }
+
+        beginTest ("Stems are saved as 24-bit WAVs that load back sample-exact");
+        {
+            juce::TemporaryFile tempDir;
+            const auto root = tempDir.getFile();
+            root.createDirectory();
+            const auto track = root.getChildFile (juce::String::fromUTF8 ("Caf\xc3\xa9 Groove (Club Mix).mp3"));
+            const auto folder = StemExporter::folderFor (root, track);
+            expectEquals (folder.getFileName(), juce::String::fromUTF8 ("Caf\xc3\xa9 Groove (Club Mix)"));
+
+            const int length = 48000;
+            std::vector<juce::AudioBuffer<float>> stems;
+            juce::Random random (7);
+            for (int s = 0; s < 4; ++s)
+            {
+                juce::AudioBuffer<float> b (2, length);
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int n = 0; n < length; ++n)
+                        b.setSample (ch, n, (random.nextFloat() * 2.0f - 1.0f) * 0.8f);
+                stems.push_back (std::move (b));
+            }
+
+            const juce::StringArray names { "drums", "bass", "other", "vocals" };
+            StemExporter::Result saved;
+            const auto result = StemExporter::save (stems, names, 48000.0, folder, track.getFileNameWithoutExtension(), saved);
+            expect (result.wasOk(), result.getErrorMessage());
+            expectEquals (saved.files.size(), 4);
+            expect (! saved.usedFloat);
+            expectEquals (saved.files[3].getFileName(), juce::String::fromUTF8 ("Caf\xc3\xa9 Groove (Club Mix) - Vocals.wav"));
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            for (int s = 0; s < 4; ++s)
+            {
+                std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (saved.files[s]));
+                expect (reader != nullptr);
+                if (reader == nullptr)
+                    continue;
+                expectEquals ((int) reader->bitsPerSample, 24);
+                expectEquals (reader->sampleRate, 48000.0);
+                expectEquals ((int) reader->lengthInSamples, length);
+
+                juce::AudioBuffer<float> back (2, length);
+                reader->read (&back, 0, length, 0, true, true);
+                float maxError = 0.0f;
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int n = 0; n < length; ++n)
+                        maxError = juce::jmax (maxError, std::abs (back.getSample (ch, n) - stems[(size_t) s].getSample (ch, n)));
+                expectLessThan (maxError, 1.0e-6f);   // 24-bit quantisation only
+            }
+
+            // Leaves no temporary files behind.
+            expectEquals (folder.getNumberOfChildFiles (juce::File::findFiles), 4);
+
+            beginTest ("Stems carry the BPM and key tags");
+            expect (TagIO::write (saved.files[0], 124.0, MusicalKey (2, MusicalKey::Mode::minor), TagIO::KeyNotation::standard).wasOk());
+            const auto tags = TagIO::read (saved.files[0]);
+            expect (tags.bpm.has_value() && std::abs (*tags.bpm - 124.0) < 0.01);
+            expect (tags.key.has_value() && tags.key->pitchClass == 2 && tags.key->isMinor());
+
+            beginTest ("Saving again replaces the stems");
+            StemExporter::Result again;
+            expect (StemExporter::save (stems, names, 48000.0, folder, track.getFileNameWithoutExtension(), again).wasOk());
+            expect (again.files[0] == saved.files[0]);
+            expectEquals (folder.getNumberOfChildFiles (juce::File::findFiles), 4);
+
+            beginTest ("Stems that would clip are saved as 32-bit float");
+            stems[1].setSample (0, 100, 1.4f);
+            StemExporter::Result loud;
+            expect (StemExporter::save (stems, names, 48000.0, folder, "Loud", loud).wasOk());
+            expect (loud.usedFloat);
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (loud.files[1]));
+            expect (reader != nullptr && reader->usesFloatingPointData);
+            if (reader != nullptr)
+            {
+                juce::AudioBuffer<float> back (2, 200);
+                reader->read (&back, 0, 200, 0, true, true);
+                expectEquals (back.getSample (0, 100), 1.4f);
+            }
+
+            root.deleteRecursively();
+        }
+    }
+};
+
+static StemPreviewAndExportTests stemPreviewAndExportTests;

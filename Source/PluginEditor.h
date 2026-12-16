@@ -5,15 +5,17 @@
 #include "UI/AnalysisCards.h"
 #include "UI/LevelMeter.h"
 #include "UI/QStemLookAndFeel.h"
+#include "UI/StemsPanel.h"
 #include "UI/WaveformView.h"
 
 /**
     QStemEditor
     -----------
-    Milestone 1 workspace (RX-inspired):
+    Workspace (RX-inspired):
 
       header   Q Stem wordmark · Open track · Compare folder
       track    file name and format, waveform with playhead, play button, meters
+      stems    Separate · progress · per-stem mute/solo/waveform/drag-to-DAW
       cards    BPM · Key · File tags
       footer   status (loading, errors, folder comparison progress) · version
 
@@ -75,6 +77,7 @@ private:
     BpmCard bpmCard;
     KeyCard keyCard;
     TagsCard tagsCard;
+    StemsPanel stemsPanel { session };
 
     std::unique_ptr<juce::FileChooser> chooser;
 

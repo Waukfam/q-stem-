@@ -1,0 +1,57 @@
+#pragma once
+
+#include <juce_core/juce_core.h>
+#include <memory>
+#include <vector>
+
+/**
+    Runs the exported Demucs network with ONNX Runtime.
+
+    The runtime library (onnxruntime.dll + DirectML.dll on Windows) is loaded
+    at run time from Q Stem's own install folder, not linked. That way:
+      - the plugin still loads in Studio Pro if the runtime is missing (only
+        separation is unavailable, with a clear message);
+      - our copy is used even if the DAW or Windows has a different
+        onnxruntime.dll loaded (Windows ships one for Windows ML).
+
+    The GPU (DirectML) is tried first. If it can't be used, or a run fails on
+    it, the engine falls back to the CPU and says so in getDeviceName().
+*/
+class OnnxEngine
+{
+public:
+    struct ModelInfo
+    {
+        juce::StringArray sources;      // e.g. drums, bass, other, vocals
+        double       sampleRate = 44100.0;
+        int          segmentSamples = 0;
+        juce::String name;
+    };
+
+    OnnxEngine();
+    ~OnnxEngine();
+
+    /** Default locations, overridable with QSTEM_ORT_LIBRARY / QSTEM_MODEL_DIR. */
+    static juce::File findRuntimeLibrary();
+    static juce::File findModel (const juce::String& fileName);
+
+    juce::Result load (const juce::File& runtimeLibrary, const juce::File& model, bool preferGpu);
+
+    bool isLoaded() const noexcept;
+    const ModelInfo& getModelInfo() const noexcept;
+    juce::String getDeviceName() const;          // "GPU (DirectML)" or "CPU"
+    juce::String getGpuNote() const;             // why the GPU isn't being used (empty if it is)
+    bool isUsingGpu() const noexcept;
+
+    /** One segment through the network. 'mix' is [2, segment], 'mag' is
+        [4, 2048, frames]. Outputs: spec [S, 4, 2048, frames], time [S, 2, segment].
+        Thread-safe with respect to itself (call from one thread at a time). */
+    juce::Result run (const float* mix, const float* mag,
+                      std::vector<float>& specOut, std::vector<float>& timeOut);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OnnxEngine)
+};

@@ -1,0 +1,75 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+#include "Engine/TrackSession.h"
+#include "WaveformView.h"
+
+/**
+    The Stems panel (Milestone 2):
+
+      header   Stems · status / progress · Drag all · Open folder · Separate
+      lanes    Vocals / Drums / Bass / Other, each with
+               mute (M), solo (S), its waveform, and a drag handle
+
+    Dragging a handle drops that stem's WAV file into whatever is under the
+    mouse: a Studio Pro track, the arrange view (new track), Explorer, ...
+    "Drag all" drops all four at once.
+*/
+class StemsPanel final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit StemsPanel (TrackSession&);
+    ~StemsPanel() override;
+
+    /** Mirror the session (call on every session change). */
+    void refresh();
+    void setPlayheadSeconds (double seconds);
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    /** Drag source for one or more stem files. */
+    class DragHandle final : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        DragHandle (juce::String label, juce::String tooltipText);
+
+        juce::Array<juce::File> files;
+        void paint (juce::Graphics&) override;
+        void mouseEnter (const juce::MouseEvent&) override   { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override    { repaint(); }
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override      { dragging = false; }
+
+    private:
+        juce::String label;
+        bool dragging = false;
+    };
+
+    struct Lane
+    {
+        juce::String name;          // model's source name, e.g. "vocals"
+        juce::String title;         // shown: "Vocals"
+        juce::Colour colour;
+        juce::TextButton mute { "M" }, solo { "S" };
+        WaveformView wave;
+        std::unique_ptr<DragHandle> handle;
+        juce::Rectangle<int> labelArea;
+    };
+
+    int sessionIndexOf (const Lane&) const;   // -1 before separation
+    juce::String statusText() const;
+
+    TrackSession& session;
+
+    juce::TextButton separateButton { "Separate stems" };
+    juce::TextButton cancelButton   { "Cancel" };
+    juce::TextButton folderButton   { "Open folder" };
+    DragHandle dragAll { "Drag all", "Drag all four stems into Studio Pro (one track each) or into a folder" };
+
+    std::array<Lane, 4> lanes;
+    juce::Rectangle<int> headerArea, statusArea, progressArea;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StemsPanel)
+};

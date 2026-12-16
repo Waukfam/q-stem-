@@ -4,6 +4,12 @@
 #  Every push builds Q Stem on a Windows machine and attaches the installer to
 #  the run (Actions tab → the run → "Artifacts").
 #
+#  Two jobs:
+#    model    exports the HTDemucs separation model to ONNX (Linux, cached:
+#             only re-runs when the export script or its packages change)
+#    windows  builds, tests and packages Q Stem with that model and the
+#             ONNX Runtime + DirectML GPU runtime from NuGet
+#
 #  When code lands on main with a version number that hasn't been released yet
 #  (see project(QStem VERSION ...) in CMakeLists.txt), the build also publishes
 #  a GitHub Release "vX.Y.Z" with the installer attached. That's the easiest
@@ -24,14 +30,107 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  ORT_VERSION: "1.24.4"        # Microsoft.ML.OnnxRuntime.DirectML (NuGet)
+  DIRECTML_VERSION: "1.15.4"   # Microsoft.AI.DirectML (NuGet)
+
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 60
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
+
+      - name: Reuse the exported model if nothing changed
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: model/htdemucs.onnx
+          key: htdemucs-onnx-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/model-requirements.txt') }}
+
+      - name: Set up Python
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Export HTDemucs to ONNX (and check it against PyTorch)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r tools/model-requirements.txt
+          python -m pip install --no-deps demucs==4.1.0
+          mkdir -p model
+          python tools/export_htdemucs_onnx.py --out model/htdemucs.onnx
+          ls -la model
+
+      - name: Hand the model to the Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: htdemucs-onnx
+          path: model/htdemucs.onnx
+          retention-days: 3
+          if-no-files-found: error
+
+  windows:
+    needs: model
+    runs-on: windows-latest
+    timeout-minutes: 75
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Get the separation model
+        uses: actions/download-artifact@v4
+        with:
+          name: htdemucs-onnx
+          path: bundle/Models
+
+      - name: Cache ONNX Runtime + DirectML
+        id: ort-cache
+        uses: actions/cache@v4
+        with:
+          path: deps/nuget
+          key: ort-dml-${{ env.ORT_VERSION }}-${{ env.DIRECTML_VERSION }}
+
+      - name: Download ONNX Runtime + DirectML (NuGet)
+        if: steps.ort-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force deps/nuget | Out-Null
+          $packages = @{
+            "ort" = "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/$env:ORT_VERSION"
+            "dml" = "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/$env:DIRECTML_VERSION"
+          }
+          foreach ($name in $packages.Keys) {
+            Invoke-WebRequest $packages[$name] -OutFile "deps/nuget/$name.zip"
+            Expand-Archive "deps/nuget/$name.zip" "deps/nuget/$name" -Force
+          }
+
+      - name: Stage the runtime (onnxruntime.dll, DirectML.dll, headers)
+        shell: pwsh
+        run: |
+          $header = Get-ChildItem -Recurse deps/nuget/ort -Filter onnxruntime_cxx_api.h | Select-Object -First 1
+          if (-not $header) { throw "onnxruntime_cxx_api.h not found in the NuGet package" }
+          if (-not (Test-Path (Join-Path $header.DirectoryName "dml_provider_factory.h"))) { throw "dml_provider_factory.h not found next to the ONNX Runtime headers" }
+
+          $ortDll = Get-ChildItem -Recurse deps/nuget/ort -Filter onnxruntime.dll | Where-Object { $_.FullName -match 'win-x64' } | Select-Object -First 1
+          $dmlDll = Get-ChildItem -Recurse deps/nuget/dml -Filter DirectML.dll | Where-Object { $_.FullName -match 'x64-win' } | Select-Object -First 1
+          if (-not $ortDll) { throw "onnxruntime.dll (win-x64) not found" }
+          if (-not $dmlDll) { throw "DirectML.dll (x64) not found" }
+
+          New-Item -ItemType Directory -Force bundle/Runtime | Out-Null
+          Copy-Item $ortDll.FullName, $dmlDll.FullName bundle/Runtime/
+          # Licences travel with the binaries.
+          Get-ChildItem deps/nuget/ort -Filter "LICENSE*" | Copy-Item -Destination bundle/Runtime/ONNXRUNTIME-LICENSE.txt
+          Get-ChildItem deps/nuget/ort -Filter "ThirdPartyNotices*" | Copy-Item -Destination bundle/Runtime/ONNXRUNTIME-ThirdPartyNotices.txt
+          Get-ChildItem deps/nuget/dml -Filter "LICENSE*" | Select-Object -First 1 | Copy-Item -Destination bundle/Runtime/DIRECTML-LICENSE.txt
+          Get-ChildItem -Recurse bundle | Select-Object FullName, Length | Format-Table -AutoSize
+
+          "ORT_INCLUDE_DIR=$($header.DirectoryName)" >> $env:GITHUB_ENV
 
       - name: Read version from CMakeLists.txt
         id: version
@@ -45,13 +144,18 @@ jobs:
           "short_sha=$("${{ github.sha }}".Substring(0, 7))" >> $env:GITHUB_OUTPUT
 
       - name: Configure
-        run: cmake -B build -A x64 -DQSTEM_BUILD_ID=${{ github.sha }}
+        run: cmake -B build -A x64 -DQSTEM_BUILD_ID=${{ github.sha }} "-DQSTEM_ORT_INCLUDE_DIR=${{ env.ORT_INCLUDE_DIR }}"
 
       - name: Build (Release)
         run: cmake --build build --config Release --parallel
 
-      - name: Run unit tests
-        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Run unit tests (incl. the real model on the bundled runtime, CPU)
+        shell: pwsh
+        run: |
+          $env:QSTEM_ORT_LIBRARY = "$PWD\bundle\Runtime\onnxruntime.dll"
+          $env:QSTEM_REAL_MODEL  = "$PWD\bundle\Models\htdemucs.onnx"
+          ctest --test-dir build -C Release --output-on-failure --verbose
+          if ($LASTEXITCODE -ne 0) { throw "Unit tests failed" }
 
       - name: Check the build output
         shell: pwsh
@@ -79,6 +183,7 @@ jobs:
           & $env:ISCC `
             "/DAppVersion=${{ steps.version.outputs.version }}" `
             "/DArtefactsDir=$PWD\build\QStem_artefacts\Release" `
+            "/DBundleDir=$PWD\bundle" `
             "/DOutputDir=$PWD\dist" `
             installer\QStem.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
@@ -123,4 +228,5 @@ jobs:
             Windows may say "Windows protected your PC" because the installer isn't code-signed yet: click **More info → Run anyway**.
 
             Then in Studio Pro: open **Plug-in Manager**, click **Scan**, and look for **Q Stem** under Effects.
+            The installer is large (the stem separation model and GPU runtime are included), so the download takes a moment.
             See the README for the full step-by-step test.

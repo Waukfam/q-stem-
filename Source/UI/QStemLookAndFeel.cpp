@@ -52,6 +52,11 @@ void QStemLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& bu
     const auto showAsPrimary = isPrimary && button.isEnabled();
     juce::Colour fill = showAsPrimary ? accent : panelRaised;
 
+    // Toggle buttons with their own "on" colour (stem mute / solo).
+    const auto onFill = button.getProperties()["onFill"];
+    if (isOn && ! onFill.isVoid())
+        fill = juce::Colour ((juce::uint32) (juce::int64) onFill);
+
     if (! button.isEnabled())
         fill = fill.withMultipliedAlpha (0.6f);
     else if (isButtonDown)
@@ -63,7 +68,7 @@ void QStemLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& bu
     g.fillRoundedRectangle (bounds, 5.0f);
 
     // Outline: accent when selected (toggle on) or keyboard-focused.
-    if (isOn || button.hasKeyboardFocus (false))
+    if ((isOn && onFill.isVoid()) || button.hasKeyboardFocus (false))
     {
         g.setColour (accent);
         g.drawRoundedRectangle (bounds.reduced (0.5f), 5.0f, 1.5f);
@@ -93,7 +98,9 @@ void QStemLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& butt
     else if (isPrimary)
         colour = background;                       // dark on accent
     else
-        colour = button.getToggleState() ? accent : textPrimary;
+        colour = ! button.getToggleState() ? textPrimary
+                 : (button.getProperties().contains ("onFill") ? background   // dark on a coloured fill
+                                                               : accent);
 
     g.setColour (colour);
     g.setFont (getTextButtonFont (button, button.getHeight()));

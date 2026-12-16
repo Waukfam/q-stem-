@@ -3,7 +3,6 @@
 
 namespace
 {
-    constexpr int rulerHeight = 16;
 
     juce::String formatTime (double seconds)
     {
@@ -12,7 +11,7 @@ namespace
     }
 }
 
-WaveformView::WaveformView()
+WaveformView::WaveformView() : waveColour (QStemTheme::accent)
 {
     setTitle ("Waveform");
     setHelpText ("Click or drag to move the playback position.");
@@ -29,6 +28,10 @@ void WaveformView::setOverview (std::shared_ptr<const TrackSession::Overview> ne
     cachedPath.clear();
     repaint();
 }
+
+void WaveformView::setWaveColour (juce::Colour c)   { waveColour = c; repaint(); }
+void WaveformView::setDimmed (bool d)               { if (d != dimmed) { dimmed = d; repaint(); } }
+void WaveformView::setShowsRuler (bool r)           { showsRuler = r; cachedPath.clear(); repaint(); }
 
 void WaveformView::setPlayheadSeconds (double seconds)
 {
@@ -59,7 +62,7 @@ void WaveformView::rebuildPath()
     if (overview == nullptr || overview->maxValues.empty() || getWidth() <= 0)
         return;
 
-    const auto waveHeight = (float) (getHeight() - rulerHeight);
+    const auto waveHeight = (float) (getHeight() - rulerSpace());
     const auto centreY = waveHeight * 0.5f;
     const auto halfHeight = waveHeight * 0.46f;
     const auto width = getWidth();
@@ -95,7 +98,7 @@ void WaveformView::rebuildPath()
 void WaveformView::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds();
-    const auto waveArea = bounds.withTrimmedBottom (rulerHeight);
+    const auto waveArea = bounds.withTrimmedBottom (rulerSpace());
 
     g.setColour (QStemTheme::panelRaised);
     g.fillRoundedRectangle (waveArea.toFloat(), 4.0f);
@@ -109,14 +112,15 @@ void WaveformView::paint (juce::Graphics& g)
     const auto playX = secondsToX (playheadSeconds);
 
     // Unplayed part
-    g.setColour (QStemTheme::accent.withAlpha (0.45f));
+    const auto colour = dimmed ? QStemTheme::textSecondary.withAlpha (0.35f) : waveColour;
+    g.setColour (colour.withAlpha (dimmed ? 0.25f : 0.45f));
     g.fillPath (cachedPath);
 
     // Played part, brighter
     {
         juce::Graphics::ScopedSaveState save (g);
         g.reduceClipRegion (juce::Rectangle<float> (0.0f, 0.0f, playX, (float) waveArea.getHeight()).toNearestInt());
-        g.setColour (QStemTheme::accent);
+        g.setColour (colour);
         g.fillPath (cachedPath);
     }
 
@@ -128,6 +132,9 @@ void WaveformView::paint (juce::Graphics& g)
     g.setColour (QStemTheme::textPrimary);
     g.fillRect (juce::Rectangle<float> (playX - 1.0f, 0.0f, 2.0f, (float) waveArea.getHeight()));
 
+    if (! showsRuler)
+        return;
+
     // Time ruler: a label every 30 s (or 60 s for long tracks)
     const auto step = lengthSeconds > 480.0 ? 60.0 : 30.0;
     g.setFont (QStemTheme::font (11.0f));
@@ -137,7 +144,7 @@ void WaveformView::paint (juce::Graphics& g)
         g.setColour (QStemTheme::border);
         g.drawVerticalLine (juce::roundToInt (x), (float) waveArea.getBottom(), (float) waveArea.getBottom() + 4.0f);
         g.setColour (QStemTheme::textSecondary);
-        g.drawText (formatTime (t), juce::Rectangle<float> (x + 3.0f, (float) waveArea.getBottom() + 1.0f, 40.0f, (float) rulerHeight - 1.0f),
+        g.drawText (formatTime (t), juce::Rectangle<float> (x + 3.0f, (float) waveArea.getBottom() + 1.0f, 40.0f, (float) rulerSpace() - 1.0f),
                     juce::Justification::centredLeft, false);
     }
 }
