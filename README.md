@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 2, stem separation (v0.2.3, GPU on a small power supply).**
+> **Current stage: Milestone 2, stem separation (v0.2.4, playback + GPU checks).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -14,7 +14,9 @@ Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **stand
 1. Go to the **Releases** page of this repository (right-hand side on GitHub, or the **Releases** link
    at `github.com/Waukfam/q-stem-/releases`).
 2. Under the newest release, download **`QStem-<version>-Windows-Setup.exe`**.
-3. Run it. If Windows says *"Windows protected your PC"*, click **More info → Run anyway**.
+3. Run it. If Windows says *"Windows protected your PC"*, click **More info → Run anyway**
+   (or, before running it: right-click the installer → **Properties** → tick **Unblock** → OK;
+   see [Windows SmartScreen](#windows-smartscreen) below).
    (This appears because the installer isn't code-signed. That's expected for a personal tool.)
 4. Click through the installer. It puts:
    - the plugin at `C:\Program Files\Common Files\VST3\Q Stem.vst3`
@@ -112,20 +114,16 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.2.3 (GPU on the 300 W supply)
+## Test checklist for v0.2.4
 
-Save your work in other programs first. Use the **standalone app**.
-
-1. **Install** v0.2.3.
-2. **GPU (gentle) test:** pick **GPU (gentle)** (it will ask, because the GPU restarted the PC
-   before: choose *Try GPU (gentle)*). Separate the same 4-minute track.
-   - **If it finishes:** send the "Done in …" line and the log (**Log** button). The log shows the
-     card's real power draw (watts) for every chunk, which tells us how far we can raise it.
-   - **If the PC restarts:** reopen Q Stem (it goes back to CPU and restores the card's settings by
-     itself), click **Log**, and send `separation-crash.log`. Don't retry.
-3. **AMD Software check (after step 2):** Performance → Tuning should be back to what it was.
-4. **Quality:** try **Options › High** on a short track and compare the vocals with Standard.
-5. **Dither:** try 16-bit with TPDF, then with noise shaping, on a quiet fade-out.
+1. **Install** v0.2.4. The footer now says which audio output the app uses ("Output: …").
+2. **Play** a track in the **standalone app**. If there's no sound, the footer now says why in red
+   (and tries restarting the device once). If it says the device is in use, close Studio Pro and
+   press Play again.
+3. **GPU (gentle)** on a 4-minute track. The first GPU run of each session now checks the GPU's
+   results against the CPU on one chunk (a few extra seconds). Send the log: it shows the
+   difference, the power draw, and each stem's peak level.
+4. If the waveforms still look odd, send a **screenshot** of the Stems panel.
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 
@@ -248,3 +246,18 @@ under the MPL 1.1. Fine for personal and private use. Before any public or paid 
 JUCE licence, the separation-model licences, and add code signing. ONNX Runtime is MIT-licensed;
 DirectML is redistributed under Microsoft's DirectML licence (both included in `Runtime\`). The
 HTDemucs code and weights are MIT-licensed (facebookresearch/demucs).
+
+## Windows SmartScreen
+
+*"Windows protected your PC"* is Microsoft Defender SmartScreen. It appears for downloaded
+programs that aren't **code-signed** (signed programs show a verified publisher name). It isn't a
+virus detection. Workarounds today: **More info → Run anyway**, or right-click the installer →
+**Properties** → **Unblock** before running it.
+
+The proper fix is code signing in the build pipeline. Microsoft's **Artifact Signing** (formerly
+Trusted Signing) is the cheapest route: about $10/month, open to individual developers in the US
+and Canada, after an identity check that takes a few business days. Even signed, a new publisher
+keeps seeing the warning until enough downloads build SmartScreen "reputation" (usually weeks), but
+the installer then shows a verified name instead of "Unknown publisher". Once an account exists,
+signing slots into `.github/workflows/build.yml` with the credentials stored as GitHub secrets
+(never in the code).

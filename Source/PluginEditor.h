@@ -85,6 +85,14 @@ private:
     juce::Rectangle<int> headerArea, trackArea, trackInfoArea, transportArea, footerArea, timeArea, volumeLabelArea;
 
     bool dragHighlight = false;
+    // No-sound detection: Play pressed but the audio device delivers no callbacks.
+    juce::String audioProblem;
+    juce::uint32 lastCallbackCount = 0;
+    double lastCallbackAt = 0.0, playStartedAt = 0.0;
+    bool wasPlaying = false, restartTried = false;
+    juce::String describeAudioProblem();
+    juce::String outputDescription() const;
+
     juce::String transientStatus;
     juce::uint32 transientStatusUntil = 0;
     juce::String lastTimeText;

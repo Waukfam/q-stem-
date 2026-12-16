@@ -313,7 +313,9 @@ void TrackSession::startSeparation()
     {
         engine = std::make_shared<OnnxEngine>();
         engineSettingsKey = settingsKey;
+        engineVerified = std::make_shared<std::atomic<bool>> (false);
     }
+    const auto verified = engineVerified;
 
     // Clear any previous stems from the preview before starting again.
     if (memorySource != nullptr)
@@ -427,6 +429,51 @@ void TrackSession::startSeparation()
             log ("Model already loaded on " + runEngine->getDeviceName());
         }
 
+        // ---- First GPU run this session: check its numbers against the CPU on
+        // one segment. A driver can run without errors and still compute
+        // garbage (wrong stems, loud bursts); this catches that.
+        if (useGpu && runEngine->isUsingGpu() && ! verified->load())
+        {
+            markGpuWorkStarted ("checking the GPU against the CPU");
+            log ("Checking the GPU's results against the CPU (one segment from the middle of the track)...");
+
+            auto cpuEngine = std::make_shared<OnnxEngine>();
+            OnnxEngine::Options cpuOptions;
+            cpuOptions.cpuThreads = fullCpuThreads;
+            auto checked = cpuEngine->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel ("htdemucs.onnx"), cpuOptions);
+
+            double difference = 1.0;
+            if (checked.wasOk())
+                checked = StemSeparator::compareEngines (*cpuEngine, *runEngine, *mix, sampleRate, difference);
+
+            constexpr double allowed = 0.02;   // float rounding differs a little between GPU and CPU; garbage is far bigger
+            if (checked.wasOk())
+                log ("  GPU vs CPU: largest difference " + juce::String (difference * 100.0, 4) + "% of full scale (allowed "
+                     + juce::String (allowed * 100.0, 1) + "%)");
+
+            if (checked.failed() || difference > allowed || ! runEngine->isUsingGpu())
+            {
+                const auto why = checked.failed() ? "the check couldn't run: " + checked.getErrorMessage()
+                                                  : "its results differ from the CPU's by " + juce::String (difference * 100.0, 2) + "%";
+                log ("  The GPU can't be trusted here (" + why + "): separating on the CPU instead");
+                gpuNoteOverride = "GPU results didn't match the CPU";
+                setSetting ("gpuInaccurate", why);
+                cap.reset();   // card back to normal
+                useGpu = false;
+                gpuGuard.active = false;
+                markGpuWorkFinished();
+                runThreads = fullCpuThreads;
+                runEngine = cpuEngine;
+                if (! runEngine->isLoaded())
+                    return fail ("The CPU engine couldn't be loaded: " + checked.getErrorMessage());
+            }
+            else
+            {
+                verified->store (true);
+                setSetting ("gpuInaccurate", {});
+            }
+        }
+
         if (useGpu)
             markGpuWorkStarted (! runEngine->isUsingGpu() ? "separating (GPU fell back to CPU)"
                                 : gentle ? "separating on the GPU (gentle, level " + juce::String (gentleLevel) + ")"
@@ -488,6 +535,23 @@ void TrackSession::startSeparation()
         stems.device = deviceLabel();
         log ("Separated in " + juce::String (stems.processingSeconds, 1) + " s on " + stems.device
              + " (" + juce::String (stems.segments) + " segments)");
+
+        // Peaks: a stem much louder than the track itself is a red flag.
+        {
+            float mixPeak = 0.0f;
+            for (int ch = 0; ch < mix->getNumChannels(); ++ch)
+                mixPeak = juce::jmax (mixPeak, mix->getMagnitude (ch, 0, mix->getNumSamples()));
+            juce::StringArray peaks;
+            for (size_t i = 0; i < stems.audio.size(); ++i)
+            {
+                float p = 0.0f;
+                for (int ch = 0; ch < stems.audio[i].getNumChannels(); ++ch)
+                    p = juce::jmax (p, stems.audio[i].getMagnitude (ch, 0, stems.audio[i].getNumSamples()));
+                peaks.add (stems.names[(int) i] + " " + juce::String (juce::Decibels::gainToDecibels (p, -120.0f), 1));
+            }
+            log ("Peaks (dBFS): track " + juce::String (juce::Decibels::gainToDecibels (mixPeak, -120.0f), 1)
+                 + "; " + peaks.joinIntoString (", "));
+        }
         if (gpuGuard.active)
         {
             gpuGuard.active = false;   // saving is disk only

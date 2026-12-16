@@ -55,6 +55,12 @@ namespace StemSeparator
         static Options forQuality (Quality);
     };
 
+    /** Runs one segment from the middle of the track through both engines
+        (e.g. GPU and CPU) and reports the largest difference relative to
+        'a''s peak output. Used to check a GPU's results are trustworthy. */
+    juce::Result compareEngines (OnnxEngine& a, OnnxEngine& b, const juce::AudioBuffer<float>& stereo,
+                                 double sampleRate, double& relativeError);
+
     /** progress(0..1) is called from the calling thread after each segment. */
     juce::Result separate (OnnxEngine& engine, const juce::AudioBuffer<float>& stereo, double sampleRate,
                            Stems& result,
