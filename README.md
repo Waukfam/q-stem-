@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 2, stem separation (v0.2.0).**
+> **Current stage: Milestone 2, stem separation (v0.2.1, stability).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -55,11 +55,21 @@ file. You choose standard (`Am`) or Camelot (`8A`) notation. Only those two tags
 artwork, cue points and everything else are left alone. rekordbox and Serato read these tags.
 
 **Stems.** Click **Separate stems** in the Stems panel. Q Stem splits the track into **Vocals,
-Drums, Bass and Other** using the HTDemucs model on your graphics card (DirectML, so AMD cards
-like the RX 5600 XT work). The first run after opening Q Stem takes a few extra seconds while the
-model loads onto the GPU. The status line shows progress and, when done, how long it took and
-whether it ran on the **GPU** or the **CPU** (if the GPU can't be used it falls back to the CPU
-automatically; hover the status line to see why).
+Drums, Bass and Other** using the HTDemucs model. The **Processor** menu next to the button picks
+where it runs:
+
+- **CPU (safe)**, the default. Uses half your CPU cores at low priority and never touches the
+  graphics card. Slower (a few minutes per track) but can't stress the GPU or power supply.
+- **GPU (fast)**: the graphics card through DirectML (AMD cards like the RX 5600 XT work). The
+  first run after opening Q Stem takes a few extra seconds while the model loads onto the GPU.
+
+The status line shows progress and, when done, how long it took and on which processor.
+
+**Safety net.** If a GPU run ever stops your PC (or Q Stem) before it finishes, Q Stem notices the
+next time it opens, switches itself back to **CPU (safe)**, and shows a yellow warning. It can't
+restart your PC in a loop. Every run writes a step-by-step log, saved to disk line by line so it
+survives a hard restart: click **Log** to see it (`%APPDATA%\Q Stem\Logs`). The run that crashed is
+kept as `separation-crash.log`.
 
 - Stems are saved straight away as **24-bit WAV** in **Desktop › Q Stem › *track name***, named
   `Track - Vocals.wav` and so on. Same sample rate and exact same length as the original, so they
@@ -77,20 +87,25 @@ automatically; hover the status line to see why).
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.2.0
+## Test checklist for v0.2.1 (finding the PC restart)
 
-1. **Install** v0.2.0 over the old version (bigger download this time: the model is included).
-2. **Speed test (the main goal):** open a ~4-minute track in the **standalone app**, click
-   **Separate stems**, and note the time and device in the status line ("Done in … s on GPU
-   (DirectML)"). Run it twice: the second run shows the speed without the model loading time.
-   Target: under 60 s.
-3. **Quality:** solo **Vocals** and listen through a busy chorus, then **Drums** and **Bass**.
-4. **Drag to DAW:** in Studio Pro, drag **Drag all** into an empty song. Four tracks should appear,
-   lined up with the original when it's placed at the same start.
-5. **Plugin:** do steps 2–4 inside Studio Pro with Q Stem on a track, and check the DAW still plays
-   smoothly while separating.
+v0.2.0 restarted the PC when Separate was clicked. v0.2.1 is about finding out why, safely.
+Save any open work first, and use the **standalone app** for all of this.
 
-Send back: the "Done in …" line for a 4-minute track, and anything that sounds off.
+1. **Windows' own record of the restarts (no Q Stem needed).** Start menu → type
+   **reliability** → open **View reliability history**. Click today's red ✖ entries and screenshot
+   the details. "Windows was not properly shut down" with no blue screen points to **power**;
+   a "BlueScreen" / "Hardware error" entry with a code points to the **graphics driver**.
+2. **Install** v0.2.1. It starts in **CPU (safe)**.
+3. **CPU test:** separate a ~4-minute track on **CPU (safe)**. Note the "Done in …" line.
+   *If the PC restarts on the CPU too*, stop here: that's not the graphics card.
+4. **GPU test (once):** switch **Processor** to **GPU (fast)** and separate the same track.
+   - If it finishes: note the "Done in … s on GPU" line. 🎉
+   - If the PC restarts: open Q Stem again (it will be back on CPU with a yellow warning), click
+     **Log**, and send me `separation-crash.log`. Don't retry the GPU.
+5. **Drag to DAW** (any run that finished): drag **Drag all** into an empty Studio Pro song.
+
+Send back: the screenshots from step 1, the "Done in …" lines, and the log if the GPU test failed.
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 
@@ -160,6 +175,7 @@ Source/
     DemucsSpectrogram.*     Demucs's exact STFT/iSTFT (padding, scaling), outside the network
     OnnxEngine.*            Loads ONNX Runtime at run time; DirectML GPU with CPU fallback
     StemSeparator.*         Demucs apply_model: normalise, 7.8 s segments, 25% overlap, blend; resampler
+    SeparationSafety.*      Processor setting, GPU crash guard (marker files), disk-synced diagnostic log
   Engine/
     TrackSession.*          The loaded track: background load/analysis/separation, preview transport
     PreviewSource.*         Preview playback: original, or the audible stems (mute/solo, ramped)

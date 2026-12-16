@@ -80,6 +80,15 @@ struct OnnxEngine::Impl
     ModelInfo info;
     bool usingGpu = false;
     juce::String deviceNote;   // e.g. why the GPU isn't being used
+    juce::String runtimeVersion;
+    int cpuThreads = 0;
+    std::function<void (const juce::String&)> log;
+
+    void note (const juce::String& line) const
+    {
+        if (log)
+            log (line);
+    }
 
     std::unique_ptr<Ort::Session> createSession (bool gpu, juce::String& error)
     {
@@ -87,6 +96,14 @@ struct OnnxEngine::Impl
         {
             Ort::SessionOptions options;
             options.SetGraphOptimizationLevel (GraphOptimizationLevel::ORT_ENABLE_ALL);
+
+            // Power: a fixed, modest number of CPU threads, and no spinning
+            // (ONNX Runtime otherwise keeps idle threads busy-waiting at 100%).
+            if (cpuThreads > 0)
+                options.SetIntraOpNumThreads (cpuThreads);
+            options.SetInterOpNumThreads (1);
+            options.AddConfigEntry ("session.intra_op.allow_spinning", "0");
+            options.AddConfigEntry ("session.inter_op.allow_spinning", "0");
 
             if (gpu)
             {
@@ -108,17 +125,28 @@ struct OnnxEngine::Impl
                #endif
             }
 
+            note (gpu ? "Creating the DirectML (GPU) session: compiling the model for the graphics card..."
+                      : "Creating the CPU session (" + (cpuThreads > 0 ? juce::String (cpuThreads) + (cpuThreads == 1 ? " thread" : " threads") : juce::String ("all cores")) + ")...");
+            const auto started = juce::Time::getMillisecondCounterHiRes();
+
            #if defined (_WIN32)
             const auto path = modelFile.getFullPathName();
-            return std::make_unique<Ort::Session> (*env, path.toWideCharPointer(), options);
+            auto newSession = std::make_unique<Ort::Session> (*env, path.toWideCharPointer(), options);
+            note (juce::String (gpu ? "GPU" : "CPU") + " session ready in "
+                  + juce::String ((juce::Time::getMillisecondCounterHiRes() - started) / 1000.0, 1) + " s");
+            return newSession;
            #else
             const auto path = modelFile.getFullPathName();
-            return std::make_unique<Ort::Session> (*env, path.toRawUTF8(), options);
+            auto newSession = std::make_unique<Ort::Session> (*env, path.toRawUTF8(), options);
+            note (juce::String (gpu ? "GPU" : "CPU") + " session ready in "
+                  + juce::String ((juce::Time::getMillisecondCounterHiRes() - started) / 1000.0, 1) + " s");
+            return newSession;
            #endif
         }
         catch (const Ort::Exception& e)
         {
             error = juce::String::fromUTF8 (e.what());
+            note ("Session failed: " + error);
             return nullptr;
         }
     }
@@ -179,8 +207,14 @@ juce::File OnnxEngine::findModel (const juce::String& fileName)
 }
 
 //==============================================================================
-juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::File& model, bool preferGpu)
+juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::File& model, const Options& loadOptions)
 {
+    const auto preferGpu = loadOptions.preferGpu;
+    impl->cpuThreads = loadOptions.cpuThreads;
+    impl->log = loadOptions.log;
+    impl->note ("Runtime: " + runtimeLibrary.getFullPathName());
+    impl->note ("Model: " + model.getFullPathName() + " (" + juce::File::descriptionOfSizeInBytes (model.getSize()) + ")");
+
     if (! runtimeLibrary.existsAsFile())
         return juce::Result::fail ("The separation runtime is missing (" + runtimeLibrary.getFullPathName()
                                    + "). Reinstall Q Stem to restore it.");
@@ -205,6 +239,8 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
                                        + juce::String::fromUTF8 (getApiBase()->GetVersionString()) + "). Reinstall Q Stem.");
 
         Ort::InitApi (api);
+        impl->runtimeVersion = juce::String::fromUTF8 (getApiBase()->GetVersionString());
+        impl->note ("ONNX Runtime " + impl->runtimeVersion + " loaded");
     }
 
     try
@@ -230,6 +266,9 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
         if (! impl->usingGpu)
             impl->deviceNote = error;
     }
+
+    if (impl->session == nullptr && preferGpu && ! loadOptions.fallBackToCpu)
+        return juce::Result::fail ("The GPU couldn't be used: " + impl->deviceNote);
 
     if (impl->session == nullptr)
     {
@@ -269,6 +308,8 @@ juce::String OnnxEngine::getDeviceName() const
         return "GPU (DirectML)";
     return "CPU";
 }
+
+juce::String OnnxEngine::getRuntimeVersion() const { return impl->runtimeVersion; }
 
 juce::String OnnxEngine::getGpuNote() const
 {
@@ -330,6 +371,7 @@ juce::Result OnnxEngine::run (const float* mix, const float* mag,
         // The GPU failed mid-way (driver issue, out of video memory...): switch
         // to the CPU for the rest of the session and retry this segment.
         impl->deviceNote = juce::String::fromUTF8 (e.what());
+        impl->note ("GPU error during separation: " + impl->deviceNote + " -> switching to the CPU");
         juce::String error;
         impl->session = impl->createSession (false, error);
         impl->usingGpu = false;

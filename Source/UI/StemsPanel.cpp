@@ -1,6 +1,7 @@
 #include "StemsPanel.h"
 #include "QStemLookAndFeel.h"
 #include "Theme.h"
+#include "Separation/SeparationSafety.h"
 
 using namespace QStemTheme;
 using SepStage = TrackSession::Separation::Stage;
@@ -92,6 +93,39 @@ StemsPanel::StemsPanel (TrackSession& s) : session (s)
     };
     addChildComponent (folderButton);
 
+    processorBox.setTitle ("Processor");
+    processorBox.addItem ("CPU (safe)", 1);
+    processorBox.addItem ("GPU (fast)", 2);
+    processorBox.setTooltip ("CPU (safe): slower, uses half your CPU cores, can't stress the graphics card.\n"
+                             "GPU (fast): uses the graphics card (DirectML). If a GPU run ever stops your PC, "
+                             "Q Stem switches back to CPU by itself.");
+    processorBox.setSelectedId (SeparationSafety::getProcessor() == SeparationSafety::Processor::gpu ? 2 : 1,
+                                juce::dontSendNotification);
+    processorBox.onChange = [this]
+    {
+        SeparationSafety::setProcessor (processorBox.getSelectedId() == 2 ? SeparationSafety::Processor::gpu
+                                                                          : SeparationSafety::Processor::cpu);
+        SeparationSafety::clearCrashNotice();
+        refresh();
+    };
+    addAndMakeVisible (processorBox);
+
+    logButton.setTooltip ("Show the separation log (send it to AL when something goes wrong)");
+    logButton.onClick = []
+    {
+        using namespace SeparationSafety;
+        if (! getCrashNotice().isEmpty() && crashLogFile().existsAsFile())
+            crashLogFile().revealToUser();
+        else if (logFile().existsAsFile())
+            logFile().revealToUser();
+        else
+        {
+            logFolder().createDirectory();
+            logFolder().revealToUser();
+        }
+    };
+    addAndMakeVisible (logButton);
+
     dragAll.setTooltip (dragAll.getHelpText());
     addChildComponent (dragAll);
 
@@ -164,6 +198,14 @@ void StemsPanel::refresh()
     const auto hasStems = sep.hasStems();
 
     separateButton.setEnabled (hasTrack && ! running);
+    processorBox.setEnabled (! running);
+    if (! running)
+    {
+        // Another Q Stem (or a crash check) may have changed the shared setting.
+        processorBox.setSelectedId (SeparationSafety::getProcessor() == SeparationSafety::Processor::gpu ? 2 : 1,
+                                    juce::dontSendNotification);
+        crashNotice = SeparationSafety::getCrashNotice();
+    }
     separateButton.setButtonText (hasStems ? "Separate again" : "Separate stems");
     cancelButton.setVisible (running);
     folderButton.setVisible (hasStems);
@@ -201,6 +243,8 @@ void StemsPanel::refresh()
 
     // Full details on hover (the status line may be cut short).
     juce::String tip;
+    if (crashNotice.isNotEmpty())
+        tip << crashNotice << "\n";
     if (sep.gpuNote.isNotEmpty())
         tip << "GPU unavailable: " << sep.gpuNote << "\n";
     if (hasStems)
@@ -249,6 +293,9 @@ juce::String StemsPanel::statusText() const
         case SepStage::none:      break;
     }
 
+    if (crashNotice.isNotEmpty())
+        return crashNotice;
+
     return state.overview != nullptr ? juce::String ("Split this track into vocals, drums, bass and other.")
                                      : juce::String ("Load a track to separate it into stems.");
 }
@@ -271,7 +318,11 @@ void StemsPanel::paint (juce::Graphics& g)
 
         const auto& sep = session.getSeparation();
         g.setFont (font (13.5f));
-        g.setColour (sep.stage == SepStage::failed ? clip : (sep.stage == SepStage::done ? textPrimary : textSecondary));
+        const auto showingNotice = crashNotice.isNotEmpty() && (sep.stage == SepStage::none || sep.stage == SepStage::failed
+                                                                || sep.stage == SepStage::cancelled);
+        g.setColour (sep.stage == SepStage::failed ? clip
+                     : showingNotice ? warn
+                     : (sep.stage == SepStage::done ? textPrimary : textSecondary));
         g.drawText (statusText(), statusArea, juce::Justification::centredLeft, true);
 
         if (sep.isRunning())
@@ -312,11 +363,15 @@ void StemsPanel::resized()
     auto header = headerArea.reduced (0, 6);
     separateButton.setBounds (header.removeFromRight (150));
     header.removeFromRight (8);
+    processorBox.setBounds (header.removeFromRight (124));
+    header.removeFromRight (8);
     if (cancelButton.isVisible())
     {
         cancelButton.setBounds (header.removeFromRight (80));
         header.removeFromRight (8);
     }
+    logButton.setBounds (header.removeFromRight (52));
+    header.removeFromRight (8);
     if (folderButton.isVisible())
     {
         folderButton.setBounds (header.removeFromRight (110));

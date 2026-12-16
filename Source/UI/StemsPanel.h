@@ -66,6 +66,9 @@ private:
     juce::TextButton separateButton { "Separate stems" };
     juce::TextButton cancelButton   { "Cancel" };
     juce::TextButton folderButton   { "Open folder" };
+    juce::TextButton logButton      { "Log" };
+    juce::ComboBox processorBox;
+    juce::String crashNotice;   // shown after a GPU run restarted the PC
     DragHandle dragAll { "Drag all", "Drag all four stems into Studio Pro (one track each) or into a folder" };
 
     std::array<Lane, 4> lanes;

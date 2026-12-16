@@ -4,6 +4,8 @@
 #include "Engine/PreviewSource.h"
 #include "IO/StemExporter.h"
 #include "IO/TagIO.h"
+#include "Separation/SeparationSafety.h"
+#include <cstdlib>
 #include <cmath>
 #include <vector>
 
@@ -444,3 +446,95 @@ public:
 };
 
 static StemPreviewAndExportTests stemPreviewAndExportTests;
+
+//==============================================================================
+class SeparationSafetyTests final : public juce::UnitTest
+{
+public:
+    SeparationSafetyTests() : juce::UnitTest ("Separation safety (crash guard, log)", "Q Stem") {}
+
+    static void setEnv (const char* name, const juce::String& value)
+    {
+       #if defined (_WIN32)
+        _putenv_s (name, value.toRawUTF8());
+       #else
+        if (value.isEmpty())
+            unsetenv (name);
+        else
+            setenv (name, value.toRawUTF8(), 1);
+       #endif
+    }
+
+    static void writeMarker (const juce::File& folder, int pid, double boot)
+    {
+        folder.getChildFile ("Running").createDirectory();
+        juce::XmlElement xml ("GpuWork");
+        xml.setAttribute ("pid", pid);
+        xml.setAttribute ("boot", boot);
+        xml.setAttribute ("started", "earlier");
+        xml.setAttribute ("step", "loading the model onto the GPU");
+        xml.writeTo (folder.getChildFile ("Running").getChildFile ("gpu-" + juce::String (pid) + ".marker"));
+    }
+
+    void runTest() override
+    {
+        using namespace SeparationSafety;
+
+        juce::TemporaryFile temp;
+        const auto dir = temp.getFile();
+        dir.createDirectory();
+        setEnv ("QSTEM_SETTINGS_DIR", dir.getFullPathName());
+
+        beginTest ("CPU (safe) is the default, and the choice is remembered");
+        expect (getProcessor() == Processor::cpu);
+        setProcessor (Processor::gpu);
+        expect (getProcessor() == Processor::gpu);
+        expect (cpuThreads() >= 1 && cpuThreads() <= 8);
+
+        beginTest ("Our own GPU run in progress is not mistaken for a crash");
+        markGpuWorkStarted ("separating on the GPU");
+        expect (! checkForGpuCrash());
+        expect (getProcessor() == Processor::gpu);
+        markGpuWorkFinished();
+        expectEquals (dir.getChildFile ("Running").getNumberOfChildFiles (juce::File::findFiles), 0);
+
+        beginTest ("The log is on disk line by line, with the system details");
+        beginLog ("test.wav on GPU (fast)");
+        log ("Creating the DirectML (GPU) session");
+        const auto text = logFile().loadFileAsString();
+        expect (text.contains ("CPU: ") && text.contains ("RAM: "));
+        expect (text.contains ("Creating the DirectML (GPU) session"));
+
+        beginTest ("A GPU run from a Q Stem that's gone switches to CPU and keeps its log");
+        writeMarker (dir, 0x7ffffff0, juce::Time::currentTimeMillis() / 1000.0 - 3600.0);
+        expect (checkForGpuCrash());
+        expect (getProcessor() == Processor::cpu);
+        expect (getCrashNotice().contains ("loading the model onto the GPU"));
+        expect (crashLogFile().loadFileAsString().contains ("Creating the DirectML (GPU) session"));
+        expectEquals (dir.getChildFile ("Running").getNumberOfChildFiles (juce::File::findFiles), 0);
+        expect (! checkForGpuCrash());   // handled once
+
+        beginTest ("A marker from before a PC restart counts as a crash, even with a live process id");
+        clearCrashNotice();
+        setProcessor (Processor::gpu);
+        // This process is alive, but the marker's boot time is a day off.
+        markGpuWorkStarted ("separating on the GPU");
+        auto marker = dir.getChildFile ("Running").findChildFiles (juce::File::findFiles, false, "gpu-*.marker")[0];
+        auto xml = juce::parseXML (marker);
+        xml->setAttribute ("boot", xml->getDoubleAttribute ("boot") - 86400.0);
+        xml->writeTo (marker);
+        expect (checkForGpuCrash());
+        expect (getProcessor() == Processor::cpu);
+        expect (getCrashNotice().contains ("the PC restarted"));
+
+        beginTest ("QSTEM_PROCESSOR overrides the setting (for testing)");
+        setEnv ("QSTEM_PROCESSOR", "gpu");
+        expect (getProcessor() == Processor::gpu);
+        setEnv ("QSTEM_PROCESSOR", {});
+
+        setEnv ("QSTEM_SETTINGS_DIR", {});
+        dir.deleteRecursively();
+    }
+};
+
+static SeparationSafetyTests separationSafetyTests;
