@@ -531,10 +531,10 @@ void StemsPanel::showOptionsMenu()
     ditherMenu.addItem (302, "TPDF + noise shaping", true, dither == 2);
     menu.addSubMenu ("Dither (16/24-bit)", ditherMenu, ! isMp3 && ! (bits == 32 && format == 0));
 
-    const auto lowerAll = getSetting ("whenClipping", "0") == "1";
+    const auto lowerAll = getSetting ("whenClipping", "1") == "1";
     juce::PopupMenu clipMenu;
-    clipMenu.addItem (600, "Save as 32-bit float WAV (levels untouched)", true, ! lowerAll);
-    clipMenu.addItem (601, "Turn all stems down equally (keeps the format)", true, lowerAll);
+    clipMenu.addItem (601, "Turn all stems down equally, keep the chosen format (default)", true, lowerAll);
+    clipMenu.addItem (600, "Switch to 32-bit float WAV (levels untouched)", true, ! lowerAll);
     menu.addSubMenu ("If stems would clip", clipMenu);
 
     const auto where = TrackSession::getStemsLocation();

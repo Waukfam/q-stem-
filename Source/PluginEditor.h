@@ -67,6 +67,12 @@ private:
     juce::TextButton playButton    { "Play" };
     juce::TextButton cancelBatchButton { "Cancel" };
     juce::TextButton openReportButton  { "Open report" };
+    // Batch separation (standalone)
+    juce::TextButton queueListButton   { "Queue" };
+    juce::TextButton stopQueueButton   { "Stop batch" };
+    void showQueueList();
+    SeparationQueue& queue;
+    bool queueWasRunning = false;
 
     juce::Slider volumeSlider { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
 

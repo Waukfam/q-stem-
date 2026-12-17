@@ -84,7 +84,7 @@ namespace
         o.bits = SeparationSafety::getExportBits();
         const auto d = SeparationSafety::getDither();
         o.dither = d == 0 ? StemExporter::Dither::off : (d == 2 ? StemExporter::Dither::shaped : StemExporter::Dither::tpdf);
-        o.whenClipping = SeparationSafety::getSetting ("whenClipping", "0") == "1" ? StemExporter::WhenClipping::lowerAll
+        o.whenClipping = SeparationSafety::getSetting ("whenClipping", "1") == "1" ? StemExporter::WhenClipping::lowerAll
                                                                                   : StemExporter::WhenClipping::floatWav;
         return o;
     }

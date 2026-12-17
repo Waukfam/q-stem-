@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.3.0 LANGUAGES C CXX)
+project(QStem VERSION 0.3.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -197,6 +197,7 @@ target_sources(QStem
         ${QSTEM_IO_SOURCES}
         ${QSTEM_SEPARATION_SOURCES}
         Source/Engine/TrackSession.cpp
+        Source/Engine/SeparationQueue.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
         Source/UI/QStemLookAndFeel.cpp
@@ -281,6 +282,39 @@ if(QSTEM_BUILD_TESTS)
             juce::juce_recommended_warning_flags)
 
     add_test(NAME AnalysisTests COMMAND QStemTests)
+
+    # Batch queue, end to end with the real TrackSession (CPU, tiny model).
+    juce_add_console_app(QStemQueueTest PRODUCT_NAME "QStemQueueTest")
+    target_sources(QStemQueueTest
+        PRIVATE
+            ${QSTEM_ANALYSIS_SOURCES}
+            ${QSTEM_IO_SOURCES}
+            ${QSTEM_SEPARATION_SOURCES}
+            Source/Engine/TrackSession.cpp
+            Source/Engine/SeparationQueue.cpp
+            Tests/QueueTest.cpp)
+    target_include_directories(QStemQueueTest PRIVATE Source)
+    target_include_directories(QStemQueueTest SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}" ${QSTEM_ADLX_INCLUDE_DIRS} ${QSTEM_LAME_INCLUDE_DIR})
+    target_compile_definitions(QStemQueueTest
+        PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_USE_MP3AUDIOFORMAT=1
+            QSTEM_HAS_MP3=${QSTEM_HAS_MP3}
+            JucePlugin_VersionString="${PROJECT_VERSION}"
+            JUCE_MODAL_LOOPS_PERMITTED=1
+            QSTEM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Tests/data")
+    target_link_libraries(QStemQueueTest
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_dsp
+            tag
+            ${QSTEM_LAME_LIBRARY}
+            ${CMAKE_DL_LIBS}
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+    add_test(NAME QueueTest COMMAND QStemQueueTest)
 
     # GPU diagnosis: CPU vs DirectML, final outputs and intermediate bisection.
     juce_add_console_app(QStemGpuDiag PRODUCT_NAME "QStemGpuDiag")
