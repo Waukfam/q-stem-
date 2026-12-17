@@ -66,6 +66,10 @@ namespace StemSeparator
         /** Largest difference relative to the reference's peak. NaN/inf -> huge. */
         juce::Result check (OnnxEngine& candidate, double& relativeError);
 
+        /** The prepared model inputs (for diagnosis tools). */
+        const std::vector<float>& mixInput() const noexcept   { return segmentMix; }
+        const std::vector<float>& magInput() const noexcept   { return mag; }
+
     private:
         std::vector<float> segmentMix, mag, refSpec, refTime;
         bool prepared = false, haveReference = false;

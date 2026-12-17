@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.2.5 LANGUAGES C CXX)
+project(QStem VERSION 0.2.6 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -252,4 +252,14 @@ if(QSTEM_BUILD_TESTS)
             juce::juce_recommended_warning_flags)
 
     add_test(NAME AnalysisTests COMMAND QStemTests)
+
+    # GPU diagnosis: CPU vs DirectML, final outputs and intermediate bisection.
+    juce_add_console_app(QStemGpuDiag PRODUCT_NAME "QStemGpuDiag")
+    target_sources(QStemGpuDiag PRIVATE ${QSTEM_SEPARATION_SOURCES} Tests/GpuDiag.cpp)
+    target_include_directories(QStemGpuDiag PRIVATE Source)
+    target_include_directories(QStemGpuDiag SYSTEM PRIVATE "${QSTEM_ORT_INCLUDE_DIR}" ${QSTEM_ADLX_INCLUDE_DIRS})
+    target_compile_definitions(QStemGpuDiag PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(QStemGpuDiag
+        PRIVATE juce::juce_core juce::juce_audio_basics juce::juce_dsp ${CMAKE_DL_LIBS}
+        PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()

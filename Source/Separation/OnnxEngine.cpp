@@ -18,6 +18,11 @@
 
 #if defined (_WIN32)
  #include <dml_provider_factory.h>
+ #include <d3d12.h>
+ #include <dxgi1_4.h>
+ #include <wrl/client.h>
+ #pragma comment (lib, "d3d12.lib")
+ #pragma comment (lib, "dxgi.lib")
 #endif
 
 namespace
@@ -83,7 +88,10 @@ struct OnnxEngine::Impl
     juce::String runtimeVersion;
     int cpuThreads = 0;
     bool disableMetacommands = false;
+    bool disableGraphFusion = false;
     int graphOptimization = 3;
+    bool useSoftwareGpu = false;
+    juce::File runtimeFile;
     std::function<void (const juce::String&)> log;
 
     void note (const juce::String& line) const
@@ -118,7 +126,47 @@ struct OnnxEngine::Impl
                 options.DisableMemPattern();
                 options.SetExecutionMode (ExecutionMode::ORT_SEQUENTIAL);
 
-                if (disableMetacommands)
+                // DirectML compiles the whole model into one graph unless told not to
+                // (this ignores the optimisation level). Some drivers/builds get that
+                // single huge graph wrong, so it can be switched off.
+                if (disableGraphFusion)
+                    options.AddConfigEntry ("ep.dml.disable_graph_fusion", "1");
+
+                if (useSoftwareGpu)
+                {
+                    // Diagnosis: DirectML on WARP (Microsoft's software GPU).
+                    // ONNX Runtime refuses software adapters by device id, so
+                    // create the D3D12 + DirectML devices ourselves.
+                    using Microsoft::WRL::ComPtr;
+                    ComPtr<IDXGIFactory4> factory;
+                    ComPtr<IDXGIAdapter> warp;
+                    ComPtr<ID3D12Device> d3d;
+                    if (FAILED (CreateDXGIFactory1 (IID_PPV_ARGS (&factory))) || FAILED (factory->EnumWarpAdapter (IID_PPV_ARGS (&warp)))
+                        || FAILED (D3D12CreateDevice (warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS (&d3d))))
+                        throw Ort::Exception ("Couldn't create a WARP (software) D3D12 device", ORT_FAIL);
+
+                    // Use the DirectML.dll next to onnxruntime.dll (newer than Windows' own).
+                    using CreateDevice = HRESULT (WINAPI*) (ID3D12Device*, DML_CREATE_DEVICE_FLAGS, REFIID, void**);
+                    auto* dmlModule = LoadLibraryExW (runtimeFile.getSiblingFile ("DirectML.dll").getFullPathName().toWideCharPointer(),
+                                                      nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+                    auto create = dmlModule != nullptr ? reinterpret_cast<CreateDevice> (reinterpret_cast<void*> (GetProcAddress (dmlModule, "DMLCreateDevice"))) : nullptr;
+                    ComPtr<IDMLDevice> dmlDevice;
+                    if (create == nullptr || FAILED (create (d3d.Get(), DML_CREATE_DEVICE_FLAG_NONE, IID_PPV_ARGS (&dmlDevice))))
+                        throw Ort::Exception ("Couldn't create a DirectML device on WARP", ORT_FAIL);
+
+                    D3D12_COMMAND_QUEUE_DESC queueDesc {};
+                    queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+                    ComPtr<ID3D12CommandQueue> queue;
+                    if (FAILED (d3d->CreateCommandQueue (&queueDesc, IID_PPV_ARGS (&queue))))
+                        throw Ort::Exception ("Couldn't create a D3D12 command queue on WARP", ORT_FAIL);
+
+                    const OrtDmlApi* dml = nullptr;
+                    Ort::ThrowOnError (Ort::GetApi().GetExecutionProviderApi ("DML", ORT_API_VERSION, reinterpret_cast<const void**> (&dml)));
+                    if (dml == nullptr)
+                        throw Ort::Exception ("DirectML isn't available in this ONNX Runtime build", ORT_FAIL);
+                    Ort::ThrowOnError (dml->SessionOptionsAppendExecutionProvider_DML1 (options, dmlDevice.Get(), queue.Get()));
+                }
+                else if (disableMetacommands)
                 {
                     // The generic API is the one that takes DirectML's options.
                     const char* keys[]   = { "device_id", "disable_metacommands" };
@@ -142,6 +190,7 @@ struct OnnxEngine::Impl
             }
 
             note (gpu ? "Creating the DirectML (GPU) session (driver kernels " + juce::String (disableMetacommands ? "off" : "on")
+                        + ", graph fusion " + juce::String (disableGraphFusion ? "off" : "on")
                         + ", graph optimisation level " + juce::String (graphOptimization) + "): compiling the model for the graphics card..."
                       : "Creating the CPU session (" + (cpuThreads > 0 ? juce::String (cpuThreads) + (cpuThreads == 1 ? " thread" : " threads") : juce::String ("all cores")) + ")...");
             const auto started = juce::Time::getMillisecondCounterHiRes();
@@ -229,7 +278,10 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
     const auto preferGpu = loadOptions.preferGpu;
     impl->cpuThreads = loadOptions.cpuThreads;
     impl->disableMetacommands = loadOptions.disableMetacommands;
+    impl->disableGraphFusion = loadOptions.disableGraphFusion;
     impl->graphOptimization = loadOptions.graphOptimization;
+    impl->useSoftwareGpu = loadOptions.useSoftwareGpu;
+    impl->runtimeFile = runtimeLibrary;
     impl->log = loadOptions.log;
     impl->note ("Runtime: " + runtimeLibrary.getFullPathName());
     impl->note ("Model: " + model.getFullPathName() + " (" + juce::File::descriptionOfSizeInBytes (model.getSize()) + ")");
@@ -297,6 +349,9 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
             return juce::Result::fail ("The separation model couldn't be loaded: " + cpuError);
     }
 
+    if (loadOptions.anyModel)
+        return juce::Result::ok();
+
     // Model description written by tools/export_htdemucs_onnx.py.
     try
     {
@@ -336,6 +391,126 @@ juce::String OnnxEngine::getGpuNote() const
 }
 
 //==============================================================================
+juce::Result OnnxEngine::runWithTestInputs (juce::uint32 seed, std::vector<std::vector<float>>& outputs,
+                                            juce::StringArray& outputNames)
+{
+    if (impl->session == nullptr)
+        return juce::Result::fail ("not loaded");
+
+    try
+    {
+        Ort::AllocatorWithDefaultOptions allocator;
+        auto memory = Ort::MemoryInfo::CreateCpu (OrtArenaAllocator, OrtMemTypeDefault);
+        auto& session = *impl->session;
+
+        std::vector<std::string> inNames, outNamesStore;
+        std::vector<std::vector<float>> inData;
+        std::vector<std::vector<int64_t>> inShapes;
+        std::vector<Ort::Value> inputs;
+
+        for (size_t i = 0; i < session.GetInputCount(); ++i)
+        {
+            inNames.push_back (session.GetInputNameAllocated (i, allocator).get());
+            const auto typeInfo = session.GetInputTypeInfo (i);   // keep alive while 'info' is used
+            const auto info = typeInfo.GetTensorTypeAndShapeInfo();
+            if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+                return juce::Result::fail ("input " + juce::String (inNames.back()) + " isn't float");
+            auto shape = info.GetShape();
+            size_t count = 1;
+            for (auto& d : shape)
+            {
+                if (d < 0) d = 1;
+                count *= (size_t) d;
+            }
+            juce::Random random ((juce::int64) seed + (juce::int64) i * 7919);
+            std::vector<float> data (count);
+            for (auto& x : data)
+                x = 0.5f + random.nextFloat();
+            inShapes.push_back (shape);
+            inData.push_back (std::move (data));
+        }
+        for (size_t i = 0; i < inNames.size(); ++i)
+            inputs.push_back (Ort::Value::CreateTensor<float> (memory, inData[i].data(), inData[i].size(),
+                                                              inShapes[i].data(), inShapes[i].size()));
+
+        for (size_t i = 0; i < session.GetOutputCount(); ++i)
+            outNamesStore.push_back (session.GetOutputNameAllocated (i, allocator).get());
+
+        std::vector<const char*> inPtrs, outPtrs;
+        for (auto& n : inNames)        inPtrs.push_back (n.c_str());
+        for (auto& n : outNamesStore)  outPtrs.push_back (n.c_str());
+
+        auto results = session.Run (Ort::RunOptions { nullptr }, inPtrs.data(), inputs.data(), inputs.size(),
+                                    outPtrs.data(), outPtrs.size());
+        outputs.clear();
+        outputNames.clear();
+        for (size_t i = 0; i < results.size(); ++i)
+        {
+            outputNames.add (juce::String (outNamesStore[i]));
+            const auto info = results[i].GetTensorTypeAndShapeInfo();
+            if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+            {
+                outputs.emplace_back();
+                continue;
+            }
+            const auto* data = results[i].GetTensorData<float>();
+            outputs.emplace_back (data, data + info.GetElementCount());
+        }
+        return juce::Result::ok();
+    }
+    catch (const Ort::Exception& e)
+    {
+        return juce::Result::fail (juce::String::fromUTF8 (e.what()));
+    }
+}
+
+juce::Result OnnxEngine::runNamed (const float* mix, const float* mag, const std::vector<std::string>& names,
+                                   std::vector<std::vector<float>>& results)
+{
+    if (impl->session == nullptr)
+        return juce::Result::fail ("The separation model isn't loaded.");
+
+    const auto segment = (int64_t) impl->info.segmentSamples;
+    const auto frames  = (int64_t) ((segment + 1023) / 1024);
+    const std::array<int64_t, 3> mixShape { 1, 2, segment };
+    const std::array<int64_t, 4> magShape { 1, specChannels, specBins, frames };
+
+    try
+    {
+        auto memory = Ort::MemoryInfo::CreateCpu (OrtArenaAllocator, OrtMemTypeDefault);
+        std::array<Ort::Value, 2> inputs
+        {
+            Ort::Value::CreateTensor<float> (memory, const_cast<float*> (mix), (size_t) (2 * segment), mixShape.data(), mixShape.size()),
+            Ort::Value::CreateTensor<float> (memory, const_cast<float*> (mag), (size_t) (specChannels * specBins * frames), magShape.data(), magShape.size())
+        };
+        const char* inputNames[] = { "mix", "mag" };
+        std::vector<const char*> outputNames;
+        for (const auto& n : names)
+            outputNames.push_back (n.c_str());
+
+        auto outputs = impl->session->Run (Ort::RunOptions { nullptr }, inputNames, inputs.data(), 2,
+                                           outputNames.data(), outputNames.size());
+        results.clear();
+        for (auto& value : outputs)
+        {
+            const auto info = value.GetTensorTypeAndShapeInfo();
+            const auto count = info.GetElementCount();
+            if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+            {
+                results.emplace_back();   // not float: not compared
+                continue;
+            }
+            const auto* data = value.GetTensorData<float>();
+            results.emplace_back (data, data + count);
+        }
+        return juce::Result::ok();
+    }
+    catch (const Ort::Exception& e)
+    {
+        return juce::Result::fail (juce::String::fromUTF8 (e.what()));
+    }
+}
+
 juce::Result OnnxEngine::run (const float* mix, const float* mag,
                               std::vector<float>& specOut, std::vector<float>& timeOut)
 {
