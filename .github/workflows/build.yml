@@ -147,8 +147,27 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "short_sha=$("${{ github.sha }}".Substring(0, 7))" >> $env:GITHUB_OUTPUT
 
+      # MP3 stem export: LAME, built once by vcpkg (static, linked into Q Stem).
+      - name: Cache LAME (vcpkg)
+        id: lame-cache
+        uses: actions/cache@v4
+        with:
+          path: deps/vcpkg-installed
+          key: lame-vcpkg-x64-windows-static-md-v1
+
+      - name: Build LAME with vcpkg (if needed)
+        if: steps.lame-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install mp3lame:x64-windows-static-md --x-install-root="$PWD\deps\vcpkg-installed"
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg failed" }
+
       - name: Configure
-        run: cmake -B build -A x64 -DQSTEM_BUILD_ID=${{ github.sha }} "-DQSTEM_ORT_INCLUDE_DIR=${{ env.ORT_INCLUDE_DIR }}"
+        shell: pwsh
+        run: |
+          cmake -B build -A x64 -DQSTEM_BUILD_ID=${{ github.sha }} "-DQSTEM_ORT_INCLUDE_DIR=${{ env.ORT_INCLUDE_DIR }}" `
+                "-DCMAKE_PREFIX_PATH=$PWD/deps/vcpkg-installed/x64-windows-static-md"
+          if ($LASTEXITCODE -ne 0) { throw "configure failed" }
 
       - name: Build (Release)
         run: cmake --build build --config Release --parallel

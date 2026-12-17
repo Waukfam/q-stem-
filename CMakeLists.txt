@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.2.7 LANGUAGES C CXX)
+project(QStem VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -163,6 +163,26 @@ if(NOT QSTEM_ORT_INCLUDE_DIR)
     message(FATAL_ERROR "Set QSTEM_ORT_INCLUDE_DIR to the ONNX Runtime headers (see .github/workflows/build.yml)")
 endif()
 
+# MP3 stem export: LAME (LGPL), linked if found. CI installs it with vcpkg
+# (mp3lame:x64-windows-static-md) and passes CMAKE_PREFIX_PATH. Without it,
+# Q Stem builds fine and the MP3 export option is simply greyed out.
+find_path(QSTEM_LAME_INCLUDE_DIR lame/lame.h)
+find_library(QSTEM_LAME_LIBRARY NAMES mp3lame libmp3lame libmp3lame-static mp3lame-static)
+if(QSTEM_LAME_INCLUDE_DIR AND QSTEM_LAME_LIBRARY)
+    message(STATUS "MP3 export: LAME at ${QSTEM_LAME_LIBRARY}")
+    set(QSTEM_HAS_MP3 1)
+    # vcpkg's static build splits LAME's decoder (mpglib) into its own library.
+    find_library(QSTEM_MPGHIP_LIBRARY NAMES mpghip libmpghip-static libmpghip)
+    if(QSTEM_MPGHIP_LIBRARY)
+        list(APPEND QSTEM_LAME_LIBRARY "${QSTEM_MPGHIP_LIBRARY}")
+    endif()
+else()
+    message(STATUS "MP3 export: LAME not found, MP3 export disabled")
+    set(QSTEM_HAS_MP3 0)
+    set(QSTEM_LAME_INCLUDE_DIR "")
+    set(QSTEM_LAME_LIBRARY "")
+endif()
+
 # File loading + tag reading/writing + batch comparison, shared by the plugin and the tests.
 set(QSTEM_IO_SOURCES
     Source/IO/AudioFileLoader.cpp
@@ -185,8 +205,12 @@ target_sources(QStem
         Source/UI/StemsPanel.cpp
         Source/UI/AnalysisCards.cpp)
 
+# Standalone app: Q Stem's own app class (one window at a time, see the file).
+target_sources(QStem_Standalone PRIVATE Source/StandaloneApp.cpp)
+target_include_directories(QStem_Standalone PRIVATE Source)
+
 target_include_directories(QStem PRIVATE Source)
-target_include_directories(QStem SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}" ${QSTEM_ADLX_INCLUDE_DIRS})
+target_include_directories(QStem SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}" ${QSTEM_ADLX_INCLUDE_DIRS} ${QSTEM_LAME_INCLUDE_DIR})
 
 target_compile_definitions(QStem
     PUBLIC
@@ -194,6 +218,8 @@ target_compile_definitions(QStem
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_USE_MP3AUDIOFORMAT=1
+        JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1
+        QSTEM_HAS_MP3=${QSTEM_HAS_MP3}
         QSTEM_BUILD_ID="${QSTEM_BUILD_ID}")
 
 target_link_libraries(QStem
@@ -201,6 +227,7 @@ target_link_libraries(QStem
         juce::juce_audio_utils
         juce::juce_dsp
         tag
+        ${QSTEM_LAME_LIBRARY}
         ${CMAKE_DL_LIBS}
     PUBLIC
         juce::juce_recommended_config_flags
@@ -228,13 +255,14 @@ if(QSTEM_BUILD_TESTS)
             Tests/SeparationTests.cpp)
 
     target_include_directories(QStemTests PRIVATE Source Tests)
-    target_include_directories(QStemTests SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}" ${QSTEM_ADLX_INCLUDE_DIRS})
+    target_include_directories(QStemTests SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}" ${QSTEM_ADLX_INCLUDE_DIRS} ${QSTEM_LAME_INCLUDE_DIR})
 
     target_compile_definitions(QStemTests
         PRIVATE
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0
             JUCE_USE_MP3AUDIOFORMAT=1
+            QSTEM_HAS_MP3=${QSTEM_HAS_MP3}
             QSTEM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Tests/data")
 
     target_link_libraries(QStemTests
@@ -246,6 +274,7 @@ if(QSTEM_BUILD_TESTS)
             juce::juce_events
             juce::juce_dsp
             tag
+            ${QSTEM_LAME_LIBRARY}
             ${CMAKE_DL_LIBS}
         PUBLIC
             juce::juce_recommended_config_flags

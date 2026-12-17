@@ -61,6 +61,8 @@ private:
     int sessionIndexOf (const Lane&) const;   // -1 before separation
     juce::String statusText() const;
     void showOptionsMenu();
+    void chooseStemsFolder();
+    std::unique_ptr<juce::FileChooser> folderChooser;
 
     TrackSession& session;
 

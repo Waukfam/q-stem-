@@ -35,7 +35,7 @@ namespace SeparationSafety
     inline bool usesGpu (Processor p) noexcept   { return p == Processor::gpu || p == Processor::gpuGentle; }
 
     /** Quick / Standard / High (StemSeparator::Quality). */
-    int getQuality();            // 0 quick, 1 standard (default), 2 high, 3 fine-tuned
+    int getQuality();            // 0 quick, 1 standard, 2 high, 3 fine-tuned (default)
     void setQuality (int);
 
     /** Stem files: 16, 24 (default) or 32 (float). */

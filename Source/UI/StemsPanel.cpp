@@ -3,6 +3,7 @@
 #include "Theme.h"
 #include "Separation/SeparationSafety.h"
 #include "Separation/StemSeparator.h"
+#include "IO/StemExporter.h"
 
 using namespace QStemTheme;
 using SepStage = TrackSession::Separation::Stage;
@@ -496,23 +497,59 @@ void StemsPanel::showOptionsMenu()
     juce::PopupMenu menu;
     const auto quality = getQuality();
     menu.addSectionHeader ("Separation quality");
-    menu.addItem (101, "Quick: less overlap, ~15% faster, a little rougher", true, quality == 0);
-    menu.addItem (102, "Standard: Demucs default", true, quality == 1);
-    menu.addItem (103, "High: 2 passes averaged, smoother, ~2x the time", true, quality == 2);
-    menu.addItem (104, "Fine-tuned: 4 specialist models, cleanest vocals/music, ~4x the time",
+    menu.addItem (104, "Fine-tuned: 4 specialist models, cleanest stems (default), ~4x the time",
                   StemSeparator::fineTunedModelsInstalled(), quality == 3);
+    menu.addItem (102, "Standard: one model, fastest good result", true, quality == 1);
+    menu.addItem (103, "High: standard model, 2 passes averaged, ~2x the time", true, quality == 2);
+    menu.addItem (101, "Quick: less overlap, ~15% faster, a little rougher", true, quality == 0);
 
+    // ---- Stem files
+    const auto format = TrackSession::getExportFormat();
+    const auto isMp3 = format == (int) StemExporter::Format::mp3;
     const auto bits = getExportBits();
-    menu.addSectionHeader ("Stem files (WAV)");
-    menu.addItem (216, "16-bit", true, bits == 16);
-    menu.addItem (224, "24-bit", true, bits == 24);
-    menu.addItem (232, "32-bit float", true, bits == 32);
+    menu.addSectionHeader ("Stem files");
+
+    juce::PopupMenu formatMenu;
+    formatMenu.addItem (500, "WAV", true, format == 0);
+    formatMenu.addItem (501, "AIFF", true, format == 1);
+    formatMenu.addItem (502, "FLAC (lossless, about half the size)", true, format == 2);
+    formatMenu.addItem (503, StemExporter::hasMp3() ? "MP3 320 kbps" : "MP3 (not in this build)", StemExporter::hasMp3(), isMp3);
+    menu.addSubMenu ("Format: " + StemExporter::formatName ((StemExporter::Format) format), formatMenu);
+
+    juce::PopupMenu bitsMenu;
+    bitsMenu.addItem (216, "16-bit", ! isMp3, bits == 16);
+    bitsMenu.addItem (224, "24-bit", ! isMp3, bits == 24);
+    bitsMenu.addItem (232, "32-bit float (WAV only)", format == 0, bits == 32);
+    menu.addSubMenu ("Bit depth: " + (isMp3 ? juce::String ("n/a (MP3)") : bits == 32 && format == 0 ? juce::String ("32-bit float")
+                                                                         : juce::String (juce::jmin (bits, format == 0 ? 32 : 24)) + "-bit"),
+                     bitsMenu);
 
     const auto dither = getDither();
-    menu.addSectionHeader ("Dither (16/24-bit)");
-    menu.addItem (300, "Off", bits != 32, dither == 0);
-    menu.addItem (301, "TPDF (standard)", bits != 32, dither == 1);
-    menu.addItem (302, "TPDF + noise shaping", bits != 32, dither == 2);
+    juce::PopupMenu ditherMenu;
+    ditherMenu.addItem (300, "Off", true, dither == 0);
+    ditherMenu.addItem (301, "TPDF (standard)", true, dither == 1);
+    ditherMenu.addItem (302, "TPDF + noise shaping", true, dither == 2);
+    menu.addSubMenu ("Dither (16/24-bit)", ditherMenu, ! isMp3 && ! (bits == 32 && format == 0));
+
+    const auto lowerAll = getSetting ("whenClipping", "0") == "1";
+    juce::PopupMenu clipMenu;
+    clipMenu.addItem (600, "Save as 32-bit float WAV (levels untouched)", true, ! lowerAll);
+    clipMenu.addItem (601, "Turn all stems down equally (keeps the format)", true, lowerAll);
+    menu.addSubMenu ("If stems would clip", clipMenu);
+
+    const auto where = TrackSession::getStemsLocation();
+    const auto custom = TrackSession::getCustomStemsFolder();
+    juce::PopupMenu whereMenu;
+    whereMenu.addItem (700, "Desktop \\ Q Stem", true, where == 0);
+    whereMenu.addItem (701, "Next to the original track (\"<track> - Stems\")", true, where == 1);
+    whereMenu.addItem (702, custom.isDirectory() ? "Chosen folder: " + custom.getFullPathName() : juce::String ("Chosen folder (none yet)"),
+                       custom.isDirectory(), where == 2 && custom.isDirectory());
+    whereMenu.addItem (703, "Choose a folder...");
+    menu.addSubMenu (juce::String ("Save stems to: ") + (where == 1 ? "next to the track" : where == 2 && custom.isDirectory() ? custom.getFileName()
+                                                                                          : "Desktop \\ Q Stem"),
+                     whereMenu);
+
+    menu.addItem (800, "Add BPM and key to stem file names", true, TrackSession::getBpmKeyInNames());
 
     const auto level = juce::jlimit (0, 2, getSetting ("gentleLevel", "0").getIntValue());
     menu.addSectionHeader ("GPU (gentle) power");
@@ -531,10 +568,39 @@ void StemsPanel::showOptionsMenu()
         else if (id >= 216 && id <= 232) { setExportBits (id - 200); exportChanged = true; }
         else if (id >= 300 && id <= 302) { setDither (id - 300); exportChanged = true; }
         else if (id >= 400 && id <= 402)  setSetting ("gentleLevel", juce::String (id - 400));
+        else if (id >= 500 && id <= 503)  { TrackSession::setExportFormat (id - 500); exportChanged = true; }
+        else if (id == 600 || id == 601)  { setSetting ("whenClipping", id == 601 ? "1" : "0"); exportChanged = true; }
+        else if (id == 700 || id == 701)  TrackSession::setStemsLocation (id - 700);
+        else if (id == 702)               TrackSession::setStemsLocation (2);
+        else if (id == 703)               { safe->chooseStemsFolder(); return; }
+        else if (id == 800)
+        {
+            TrackSession::setBpmKeyInNames (! TrackSession::getBpmKeyInNames());
+            safe->session.refreshStemNames();
+        }
 
         // Stems already saved: save them again in the new format.
         if (exportChanged)
             safe->session.resaveStems();
+        safe->refresh();
+    });
+}
+
+void StemsPanel::chooseStemsFolder()
+{
+    auto start = TrackSession::getCustomStemsFolder();
+    if (! start.isDirectory())
+        start = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+
+    folderChooser = std::make_unique<juce::FileChooser> ("Choose where Q Stem saves stems", start);
+    folderChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                                [safe = juce::Component::SafePointer<StemsPanel> (this)] (const juce::FileChooser& chooser)
+    {
+        const auto folder = chooser.getResult();
+        if (safe == nullptr || ! folder.isDirectory())
+            return;
+        TrackSession::setCustomStemsFolder (folder);
+        TrackSession::setStemsLocation (2);
         safe->refresh();
     });
 }

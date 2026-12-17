@@ -91,6 +91,24 @@ public:
     //==========================================================================
     void loadFile (const juce::File&);
     void clear();
+
+    //==========================================================================
+    // Stem file settings (shared by every Q Stem window and the plugin).
+    static int  getExportFormat();                 // StemExporter::Format as int (MP3 only if available)
+    static void setExportFormat (int);
+    static int  getStemsLocation();                // 0 Desktop\Q Stem, 1 next to the track, 2 chosen folder
+    static void setStemsLocation (int);
+    static juce::File getCustomStemsFolder();
+    static void setCustomStemsFolder (const juce::File&);
+    static bool getBpmKeyInNames();                // "... - Vocals - 124 BPM - 8A.wav"
+    static void setBpmKeyInNames (bool);
+    /** Where this track's stems go, by the settings above. */
+    static juce::File stemsFolderFor (const juce::File& track);
+    /** "124 BPM - 8A" when names should carry it and the analysis is ready, else empty. */
+    juce::String stemNameSuffix() const;
+    /** Renames saved stems to match the BPM/key name setting and re-tags them
+        (after the analysis finishes, or the setting or key notation changes). */
+    void refreshStemNames()                        { writeTagsToStems(); }
     const State& getState() const noexcept           { return state; }
 
     /** The BPM shown and written: detected BPM x half/double multiplier. */

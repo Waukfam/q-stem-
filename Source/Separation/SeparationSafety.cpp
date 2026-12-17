@@ -163,7 +163,7 @@ namespace SeparationSafety
     juce::String getSetting (const juce::String& key, const juce::String& fallback)   { return readSetting (key, fallback); }
     void setSetting (const juce::String& key, const juce::String& value)              { writeSetting (key, value); }
 
-    int getQuality()               { return juce::jlimit (0, 3, readSetting ("quality", "1").getIntValue()); }
+    int getQuality()               { return juce::jlimit (0, 3, readSetting ("quality", "3").getIntValue()); }
     void setQuality (int q)        { writeSetting ("quality", juce::String (juce::jlimit (0, 3, q))); }
 
     int getExportBits()

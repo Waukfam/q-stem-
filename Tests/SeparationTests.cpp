@@ -552,6 +552,103 @@ public:
                 expectLessThan (maxError, 2.0f / 32768.0f);   // rounding + TPDF: within 2 steps
             }
 
+            beginTest ("BPM and key in the file names");
+            {
+                StemExporter::Options named;
+                named.nameSuffix = "124 BPM - 8A";
+                StemExporter::Result r;
+                expect (StemExporter::save (stems, names, 48000.0, folder, "Named", r, named).wasOk());
+                expectEquals (r.files[3].getFileName(), juce::String ("Named - Vocals - 124 BPM - 8A.wav"));
+                expectEquals (StemExporter::fileNameFor ("Track", "bass", "F#m - 128 BPM", ".flac"),
+                              juce::String ("Track - Bass - F#m - 128 BPM.flac"));
+            }
+
+            // Every format loads back with the right length; lossless ones sample-exact to the bit depth.
+            auto checkFormat = [&] (StemExporter::Format format, int bits, float tolerance)
+            {
+                StemExporter::Options o;
+                o.format = format;
+                o.bits = bits;
+                o.dither = StemExporter::Dither::off;
+                StemExporter::Result r;
+                const auto name = "Fmt" + StemExporter::formatName (format) + juce::String (bits);
+                const auto saveResult = StemExporter::save (stems, names, 48000.0, folder, name, r, o);
+                expect (saveResult.wasOk(), saveResult.getErrorMessage());
+                if (saveResult.failed())
+                    return;
+                expect (r.files[0].hasFileExtension (StemExporter::extensionFor (format)), r.files[0].getFileName());
+                std::unique_ptr<juce::AudioFormatReader> rd (formats.createReaderFor (r.files[0]));
+                expect (rd != nullptr, "can't read back " + r.files[0].getFileName());
+                if (rd == nullptr)
+                    return;
+                if (format != StemExporter::Format::mp3)
+                {
+                    expectEquals ((int) rd->lengthInSamples, length);
+                    expectEquals ((int) rd->bitsPerSample, r.bits);
+                    juce::AudioBuffer<float> back (2, length);
+                    rd->read (&back, 0, length, 0, true, true);
+                    float err = 0.0f;
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int n = 0; n < length; ++n)
+                            err = juce::jmax (err, std::abs (back.getSample (ch, n) - stems[0].getSample (ch, n)));
+                    expectLessThan (err, tolerance, StemExporter::formatName (format) + " differs");
+                }
+                else
+                {
+                    // MP3 frames + decoder delay: roughly the same length.
+                    expectWithinAbsoluteError ((double) rd->lengthInSamples, (double) length, 4000.0);
+                }
+            };
+            beginTest ("AIFF 16/24-bit and FLAC 16/24-bit load back");
+            checkFormat (StemExporter::Format::aiff, 24, 1.0e-6f);
+            checkFormat (StemExporter::Format::aiff, 16, 1.0f / 32768.0f);
+            checkFormat (StemExporter::Format::flac, 24, 1.0e-6f);
+            checkFormat (StemExporter::Format::flac, 16, 1.0f / 32768.0f);
+            checkFormat (StemExporter::Format::aiff, 32, 1.0e-6f);   // no float AIFF: written as 24-bit
+            if (StemExporter::hasMp3())
+            {
+                beginTest ("MP3 320 kbps stems");
+                checkFormat (StemExporter::Format::mp3, 24, 1.0f);
+            }
+            else
+            {
+                StemExporter::Options mp3;
+                mp3.format = StemExporter::Format::mp3;
+                StemExporter::Result r;
+                expect (StemExporter::save (stems, names, 48000.0, folder, "NoMp3", r, mp3).failed());
+            }
+
+            beginTest ("Clipping stems: FLAC falls back to 32-bit float WAV, or all stems are lowered equally");
+            {
+                stems[1].setSample (0, 100, 1.4f);
+                StemExporter::Options flac;
+                flac.format = StemExporter::Format::flac;
+                StemExporter::Result asFloat;
+                expect (StemExporter::save (stems, names, 48000.0, folder, "LoudFlac", asFloat, flac).wasOk());
+                expect (asFloat.usedFloat && asFloat.format == StemExporter::Format::wav && asFloat.files[0].hasFileExtension (".wav"));
+
+                flac.whenClipping = StemExporter::WhenClipping::lowerAll;
+                StemExporter::Result lowered;
+                expect (StemExporter::save (stems, names, 48000.0, folder, "LoudFlacLowered", lowered, flac).wasOk());
+                expect (! lowered.usedFloat && lowered.format == StemExporter::Format::flac);
+                logMessage ("  lowered by " + juce::String (lowered.loweredDb, 2) + " dB");
+                expectWithinAbsoluteError (lowered.loweredDb, (double) juce::Decibels::gainToDecibels (1.4f / 0.98f), 0.01);
+                std::unique_ptr<juce::AudioFormatReader> rd (formats.createReaderFor (lowered.files[1]));
+                expect (rd != nullptr);
+                if (rd != nullptr)
+                {
+                    juce::AudioBuffer<float> back (2, 200);
+                    rd->read (&back, 0, 200, 0, true, true);
+                    expectWithinAbsoluteError (back.getSample (0, 100), 0.98f, 1.0e-4f);
+                    // Other stems lowered by the same amount.
+                    std::unique_ptr<juce::AudioFormatReader> rd0 (formats.createReaderFor (lowered.files[0]));
+                    juce::AudioBuffer<float> back0 (2, 200);
+                    rd0->read (&back0, 0, 200, 0, true, true);
+                    expectWithinAbsoluteError (back0.getSample (1, 50), stems[0].getSample (1, 50) * 0.98f / 1.4f, 1.0e-4f);
+                }
+                stems[1].setSample (0, 100, 0.5f);
+            }
+
             root.deleteRecursively();
         }
 
