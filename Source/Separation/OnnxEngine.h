@@ -1,6 +1,8 @@
 #pragma once
 
 #include <functional>
+#include <string>
+#include <vector>
 
 #include <juce_core/juce_core.h>
 #include <memory>
@@ -50,6 +52,9 @@ public:
         bool disableMetacommands = false;
         /** Graph optimisation: 0 none, 1 basic, 2 extended, 3 all (default). */
         int graphOptimization = 3;
+        /** Diagnosis only (Windows): run DirectML on Microsoft's software GPU
+            (WARP), so a machine without a graphics card can test DirectML. */
+        bool useSoftwareGpu = false;
         /** Receives each step (for the diagnostic log). Called on the loading thread. */
         std::function<void (const juce::String&)> log;
     };
@@ -61,6 +66,11 @@ public:
         options.preferGpu = preferGpu;
         return load (runtimeLibrary, model, options);
     }
+
+    /** Diagnosis: runs one segment and returns the named float tensors
+        (graph outputs of a debug model). No CPU fallback. */
+    juce::Result runNamed (const float* mix, const float* mag, const std::vector<std::string>& names,
+                           std::vector<std::vector<float>>& results);
 
     /** The runtime's version, e.g. "1.24.4" (empty until loaded). */
     juce::String getRuntimeVersion() const;

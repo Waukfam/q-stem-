@@ -74,10 +74,42 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      # ---- GPU diagnosis models (not shipped): a folded copy (constants
+      # pre-computed) and a debug copy whose intermediates are outputs.
+      - name: Reuse the diagnosis models if nothing changed
+        id: diag-cache
+        uses: actions/cache@v4
+        with:
+          path: diag
+          key: htdemucs-diag-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/model-requirements.txt', 'tools/fold_constants.py', 'tools/make_debug_model.py') }}
+
+      - name: Set up Python (diagnosis models)
+        if: steps.diag-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Make the folded and debug models
+        if: steps.diag-cache.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install -r tools/model-requirements.txt
+          mkdir -p diag
+          python tools/fold_constants.py model/htdemucs.onnx diag/htdemucs_folded.onnx
+          python tools/make_debug_model.py model/htdemucs.onnx diag/htdemucs_debug.onnx diag/htdemucs_debug.txt
+          ls -la diag
+
+      - name: Hand the diagnosis models to the Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: htdemucs-diag
+          path: diag/
+          retention-days: 3
+          if-no-files-found: error
+
   windows:
     needs: model
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 130
 
     steps:
       - name: Check out the code
@@ -230,3 +262,37 @@ jobs:
             Then in Studio Pro: open **Plug-in Manager**, click **Scan**, and look for **Q Stem** under Effects.
             The installer is large (the stem separation model and GPU runtime are included), so the download takes a moment.
             See the README for the full step-by-step test.
+
+      # ---- GPU diagnosis: DirectML on Microsoft's software GPU (WARP) vs the
+      # CPU, final outputs and a step-by-step scan. Informational only.
+      - name: Get the diagnosis models
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          name: htdemucs-diag
+          path: diag
+
+      - name: GPU diagnosis (DirectML on the software GPU vs CPU)
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 55
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse build -Filter QStemGpuDiag.exe | Select-Object -First 1
+          & $exe.FullName --runtime "$PWD\bundle\Runtime\onnxruntime.dll" `
+              --model "$PWD\bundle\Models\htdemucs.onnx" `
+              --folded "$PWD\diag\htdemucs_folded.onnx" `
+              --debug-model "$PWD\diag\htdemucs_debug.onnx" `
+              --debug-list "$PWD\diag\htdemucs_debug.txt" `
+              --candidate warp --batch 100 2>&1 | Tee-Object -FilePath gpu-diag.log
+          "## GPU diagnosis (WARP vs CPU)" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          Select-String -Path gpu-diag.log -Pattern '^DIAG:' | ForEach-Object { "- " + $_.Line } | Out-File -Append $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload the GPU diagnosis log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-diagnosis-log
+          path: gpu-diag.log
+          retention-days: 14
+          if-no-files-found: ignore
