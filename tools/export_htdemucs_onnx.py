@@ -2,6 +2,8 @@
 
     python3 tools/export_htdemucs_onnx.py --out htdemucs.onnx            # real pretrained weights
     python3 tools/export_htdemucs_onnx.py --out tiny.onnx --tiny         # small random model (tests)
+    python3 tools/export_htdemucs_onnx.py --out htdemucs_ft_vocals.onnx --name htdemucs_ft --source vocals
+        # one of the four fine-tuned specialists (each is trusted for one source only)
 
 The STFT and inverse STFT are taken out of the network: ONNX can't express
 them portably, and Q Stem's C++ (Source/Separation/DemucsSpectrogram.cpp)
@@ -158,7 +160,9 @@ class Core(torch.nn.Module):
         return x, xt
 
 
-def load_model(tiny):
+def load_model(tiny, name='htdemucs', source=None):
+    """Returns (model, only_source). only_source is set for a bag of specialists
+    (htdemucs_ft): the bag's weights say each model is used for one source only."""
     if tiny:
         from demucs.htdemucs import HTDemucs
         from fractions import Fraction
@@ -167,11 +171,24 @@ def load_model(tiny):
                          segment=Fraction(39, 5), samplerate=44100)
         # Random weights give near-silent output; scale the last layers up so
         # the test has real signal to compare.
-        return model.eval()
+        return model.eval(), None
     from demucs.pretrained import get_model
-    bag = get_model('htdemucs')
-    model = bag.models[0]
-    return model.eval()
+    bag = get_model(name)
+    if len(bag.models) == 1:
+        return bag.models[0].eval(), None
+    if source is None:
+        raise SystemExit(f'{name} is a bag of {len(bag.models)} models: pass --source')
+    weights = [list(map(float, w)) for w in bag.weights]
+    sources = list(bag.sources)
+    print('bag weights', weights, 'sources', sources)
+    target = sources.index(source)
+    chosen = [i for i, w in enumerate(weights) if w[target] > 0]
+    if len(chosen) != 1 or any(v != 0 for j, v in enumerate(weights[chosen[0]]) if j != target):
+        raise SystemExit(f'{name}: expected exactly one specialist for {source}, weights {weights}')
+    model = bag.models[chosen[0]]
+    if list(model.sources) != sources:
+        raise SystemExit('specialist source order differs from the bag')
+    return model.eval(), source
 
 
 def mag_from_mix(mix):
@@ -198,10 +215,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', required=True)
     parser.add_argument('--tiny', action='store_true')
+    parser.add_argument('--name', default='htdemucs', help='Demucs pretrained name (htdemucs, htdemucs_ft)')
+    parser.add_argument('--source', help='for a bag of specialists: the source this model is used for')
     parser.add_argument('--reference', help='also save a test reference .npz (input mix + model sources)')
     args = parser.parse_args()
 
-    model = load_model(args.tiny)
+    model, only_source = load_model(args.tiny, args.name, args.source)
     segment = int(float(model.segment) * model.samplerate)
     frames = int(math.ceil(segment / HOP))
     print(f'segment {segment} samples, {frames} frames, sources {model.sources}')
@@ -225,7 +244,9 @@ def main():
     import onnx
     proto = onnx.load(args.out)
     for key, value in {'qstem.sources': ','.join(model.sources), 'qstem.samplerate': str(model.samplerate),
-                       'qstem.segment_samples': str(segment), 'qstem.model': 'htdemucs-tiny-random' if args.tiny else 'htdemucs'}.items():
+                       'qstem.segment_samples': str(segment),
+                       'qstem.model': 'htdemucs-tiny-random' if args.tiny else args.name,
+                       'qstem.only_source': only_source or ''}.items():
         entry = proto.metadata_props.add()
         entry.key, entry.value = key, value
     onnx.save(proto, args.out)

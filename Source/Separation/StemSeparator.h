@@ -35,7 +35,14 @@ namespace StemSeparator
         juce::String device;
     };
 
-    enum class Quality { quick, standard, high };
+    /** Quick / Standard / High run the standard HTDemucs model. Fine-tuned
+        runs HTDemucs-FT: four specialist models, one per stem (each run
+        separately, keeping only its own stem), cleaner but ~4x the work. */
+    enum class Quality { quick, standard, high, fineTuned };
+
+    /** The four HTDemucs-FT specialist model files, in Demucs source order. */
+    juce::StringArray fineTunedModelFiles();
+    bool fineTunedModelsInstalled();
 
     struct Options
     {
@@ -44,6 +51,10 @@ namespace StemSeparator
         /** Rest after each segment, as a fraction of the time the segment
             took (gentle GPU mode: lowers the average power draw). */
         double pauseRatio = 0.0;
+        /** Only compute this source (index into the model's sources); -1 = all.
+            Used for specialist models, which are only trusted for one stem.
+            The result then holds just that stem. */
+        int onlySource = -1;
         /** Threads for the spectrogram work around the model (0 = all cores,
             max 8). It's separate from the model's own threads, and runs
             between model runs, never at the same time. */

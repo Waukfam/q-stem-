@@ -47,8 +47,8 @@ jobs:
         id: cache
         uses: actions/cache@v4
         with:
-          path: model/htdemucs.onnx
-          key: htdemucs-onnx-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/model-requirements.txt') }}
+          path: model
+          key: htdemucs-onnx-v2-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/model-requirements.txt') }}
 
       - name: Set up Python
         if: steps.cache.outputs.cache-hit != 'true'
@@ -64,13 +64,17 @@ jobs:
           python -m pip install --no-deps demucs==4.1.0
           mkdir -p model
           python tools/export_htdemucs_onnx.py --out model/htdemucs.onnx
+          # HTDemucs-FT ("Fine-tuned" quality): one specialist model per stem.
+          for s in drums bass other vocals; do
+            python tools/export_htdemucs_onnx.py --out model/htdemucs_ft_$s.onnx --name htdemucs_ft --source $s
+          done
           ls -la model
 
       - name: Hand the model to the Windows build
         uses: actions/upload-artifact@v4
         with:
           name: htdemucs-onnx
-          path: model/htdemucs.onnx
+          path: model/*.onnx
           retention-days: 3
           if-no-files-found: error
 
@@ -166,6 +170,10 @@ jobs:
             if (-not (Test-Path $path)) { throw "Missing build output: $path" }
           }
           Get-ChildItem -Recurse "$artefacts/VST3" | Select-Object FullName, Length | Format-Table -AutoSize
+          foreach ($m in @("htdemucs", "htdemucs_ft_drums", "htdemucs_ft_bass", "htdemucs_ft_other", "htdemucs_ft_vocals")) {
+            if (-not (Test-Path "bundle/Models/$m.onnx")) { throw "Missing model: $m.onnx" }
+          }
+          Get-ChildItem bundle/Models | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: Install Inno Setup (if needed)
         shell: pwsh
@@ -243,6 +251,8 @@ jobs:
           $exe = Get-ChildItem -Recurse build -Filter QStemGpuDiag.exe | Select-Object -First 1
           & $exe.FullName --runtime "$PWD\bundle\Runtime\onnxruntime.dll" `
               --model "$PWD\bundle\Models\htdemucs.onnx" --candidate warp --no-fusion 2>&1 | Tee-Object -FilePath gpu-diag.log
+          & $exe.FullName --runtime "$PWD\bundle\Runtime\onnxruntime.dll" --label "fine-tuned vocals model" `
+              --model "$PWD\bundle\Models\htdemucs_ft_vocals.onnx" --candidate warp --no-fusion 2>&1 | Tee-Object -FilePath gpu-diag.log -Append
           "## GPU diagnosis (WARP vs CPU)" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           Select-String -Path gpu-diag.log -Pattern '^DIAG:' | ForEach-Object { "- " + $_.Line } | Out-File -Append $env:GITHUB_STEP_SUMMARY
 

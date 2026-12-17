@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 2, stem separation (v0.2.6, GPU results fixed).**
+> **Current stage: Milestone 2, stem separation (v0.2.7, Fine-tuned quality + faster GPU gentle).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -123,18 +123,18 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.2.6
+## Test checklist for v0.2.7
 
-1. **Install** v0.2.6. Load a song: the volume should read **−2.0 dB**.
-2. Pick **GPU (gentle)** and separate a ~4-minute track. The first GPU run of a session checks the
-   GPU against the CPU on one segment (a few seconds extra).
-3. The status line should say the GPU was used (not "fell back to CPU"), and the stems' waveforms
-   should look like the CPU ones. Listen to each stem.
-4. Send the **log** and the time. It shows the GPU vs CPU difference (should be well under 2%).
-5. If GPU (gentle) works, try **GPU (fast)** once, only if you're comfortable: it uses more power,
-   and this PC's power supply is the reason it restarted before.
+1. **Install** v0.2.7 (bigger download: it now includes the four Fine-tuned models).
+2. **Standard on GPU (gentle):** separate the same track as before. It should be faster than
+   v0.2.6 (shorter rests between segments; the power limit is unchanged).
+3. **Fine-tuned on GPU (gentle):** Options (⚙) → *Fine-tuned*. Separate the same track. It runs
+   four models one after another (the log says "Model 1/4" ... "Model 4/4"); target 2–3 minutes
+   for a 4-minute track.
+4. Compare **vocals** and **other** between Standard, High and Fine-tuned by ear.
+5. Send the **logs** (time per run, GPU check line) and which one sounds best.
 
-Why GPU stems were wrong before: see [docs/GPU-DIAGNOSIS.md](docs/GPU-DIAGNOSIS.md).
+Why GPU stems were wrong before v0.2.6: see [docs/GPU-DIAGNOSIS.md](docs/GPU-DIAGNOSIS.md).
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 
