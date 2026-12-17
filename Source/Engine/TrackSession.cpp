@@ -143,6 +143,10 @@ void TrackSession::loadFile (const juce::File& file)
     setPlaying (false);
     const auto thisGeneration = ++generation;
 
+    // Every new song starts a little below unity, so a loud master doesn't
+    // blast out of the speakers (Darel's choice: -2 dB).
+    setPreviewVolumeDb (startVolumeDb);
+
     transport.setSource (nullptr);
     memorySource.reset();
     audio.reset();
@@ -410,14 +414,154 @@ void TrackSession::startSeparation()
         };
         auto gpuNote = [&] { return gpuNoteOverride.isNotEmpty() ? gpuNoteOverride : runEngine->getGpuNote(); };
 
-        // ---- Model (first time only: loading it onto the GPU takes a few seconds)
+        // ---- GPU: find a DirectML setting whose results match the CPU.
+        // Some drivers run DirectML without errors and still compute garbage
+        // (Darel's RX 5600 XT, driver 32.0.21030: ~40,000x off with the
+        // defaults). So the first GPU run each session checks one segment
+        // against the CPU, trying a short list of settings until one agrees.
+        // The one that works is remembered for this card + driver + Q Stem
+        // version, and tried first next time.
+        auto fallBackToCpu = [&] (std::shared_ptr<OnnxEngine> cpuEngine, const juce::String& note)
+        {
+            gpuNoteOverride = note;
+            cap.reset();   // card back to normal
+            useGpu = false;
+            if (gpuGuard.active)
+            {
+                gpuGuard.active = false;
+                markGpuWorkFinished();
+            }
+            runThreads = fullCpuThreads;
+            runEngine = cpuEngine != nullptr ? cpuEngine : std::make_shared<OnnxEngine>();
+        };
+
+        if (useGpu && ! (runEngine->isLoaded() && runEngine->isUsingGpu() && verified->load()))
+        {
+            struct Setting { const char* id; bool noDriverKernels; int optimisation; const char* label; };
+            static const Setting settings[] = {
+                { "A", false, 3, "driver kernels on, full optimisation (fastest)" },
+                { "B", true,  3, "driver kernels off, full optimisation" },
+                { "C", true,  1, "driver kernels off, basic optimisation" },
+                { "D", false, 1, "driver kernels on, basic optimisation" },
+                { "E", true,  0, "driver kernels off, no optimisation (slowest)" },
+            };
+
+            const auto fingerprint = primaryGpu() + " | Q Stem " + juce::String (JucePlugin_VersionString);
+            const auto known = getSetting ("gpuSettingFor") == fingerprint ? getSetting ("gpuSetting") : juce::String();
+
+            if (known == "none")
+            {
+                log ("This graphics card + driver gave wrong results with every DirectML setting (tested earlier): using the CPU."
+                     " Updating the AMD driver (or Q Stem) tests it again.");
+                fallBackToCpu (nullptr, "the GPU gives wrong results with this driver");
+            }
+            else
+            {
+                markGpuWorkStarted ("checking the GPU against the CPU");
+                log ("Checking the GPU against the CPU on one segment" + juce::String (known.isNotEmpty() ? " (last good setting: " + known + ")" : juce::String()) + "...");
+
+                // The CPU reference, computed once.
+                auto cpuEngine = std::make_shared<OnnxEngine>();
+                OnnxEngine::Options cpuOptions;
+                cpuOptions.cpuThreads = fullCpuThreads;
+                cpuOptions.log = [] (const juce::String& line) { log (line); };
+                StemSeparator::Probe probe;
+                auto ready = cpuEngine->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel ("htdemucs.onnx"), cpuOptions);
+                if (ready.wasOk())  ready = probe.prepare (*cpuEngine, *mix, sampleRate);
+                if (ready.wasOk())  ready = probe.reference (*cpuEngine);
+                if (ready.failed())
+                    return fail ("Couldn't prepare the GPU check: " + ready.getErrorMessage());
+
+                // Last good setting first, then the rest in order.
+                std::vector<const Setting*> order;
+                for (const auto& st : settings)
+                    if (known == st.id)
+                        order.push_back (&st);
+                for (const auto& st : settings)
+                    if (known != st.id)
+                        order.push_back (&st);
+
+                constexpr double allowed = 0.02;   // float rounding differs a little; garbage is far bigger
+                std::shared_ptr<OnnxEngine> chosen;
+                juce::String chosenId;
+                auto anyRan = false;
+
+                for (const auto* st : order)
+                {
+                    if (shouldAbort())
+                        return fail ("Cancelled.");
+
+                    log ("  Setting " + juce::String (st->id) + ": " + st->label);
+                    auto candidate = std::make_shared<OnnxEngine>();
+                    OnnxEngine::Options gpuOptions;
+                    gpuOptions.preferGpu = true;
+                    gpuOptions.fallBackToCpu = false;
+                    gpuOptions.cpuThreads = runThreads;
+                    gpuOptions.disableMetacommands = st->noDriverKernels;
+                    gpuOptions.graphOptimization = st->optimisation;
+                    gpuOptions.log = [] (const juce::String& line) { log ("    " + line); };
+
+                    double difference = 1.0e9;
+                    auto result = candidate->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel ("htdemucs.onnx"), gpuOptions);
+                    if (result.wasOk() && candidate->isUsingGpu())
+                        result = probe.check (*candidate, difference);
+                    else if (result.wasOk())
+                        result = juce::Result::fail ("fell back to the CPU");
+
+                    if (result.failed())
+                    {
+                        log ("    couldn't run: " + result.getErrorMessage());
+                        continue;
+                    }
+
+                    anyRan = true;
+                    const auto good = difference <= allowed && candidate->isUsingGpu();
+                    log ("    difference from the CPU: " + juce::String (difference * 100.0, 5) + "% of full scale -> "
+                         + (good ? "correct" : "WRONG"));
+                    if (good)
+                    {
+                        chosen = candidate;
+                        chosenId = st->id;
+                        break;
+                    }
+                }
+
+                if (chosen != nullptr)
+                {
+                    setSetting ("gpuSettingFor", fingerprint);
+                    setSetting ("gpuSetting", chosenId);
+                    log ("  Using setting " + chosenId + " for this card and driver.");
+                    runEngine = chosen;
+                    verified->store (true);
+                    // Keep it for the rest of the session.
+                    post ([chosen, settingsKey] (TrackSession& self)
+                          {
+                              if (self.engineSettingsKey == settingsKey)
+                                  self.engine = chosen;
+                          });
+                }
+                else if (anyRan)
+                {
+                    // Remembered: no point re-testing until the driver or Q Stem changes.
+                    setSetting ("gpuSettingFor", fingerprint);
+                    setSetting ("gpuSetting", "none");
+                    log ("  No DirectML setting gives correct results on this card/driver: separating on the CPU.");
+                    fallBackToCpu (cpuEngine, "the GPU gives wrong results with this driver");
+                }
+                else
+                {
+                    // Not remembered: might be temporary (e.g. the card was busy).
+                    log ("  The GPU couldn't be used at all this time: separating on the CPU.");
+                    fallBackToCpu (cpuEngine, "the GPU couldn't be used");
+                }
+            }
+        }
+
+        // ---- Model (CPU, or a GPU engine already checked this session)
         if (! runEngine->isLoaded())
         {
-            if (useGpu)
-                markGpuWorkStarted (gentle ? "loading the model onto the GPU (gentle)" : "loading the model onto the GPU");
-
             OnnxEngine::Options options;
-            options.preferGpu = useGpu;
+            options.preferGpu = false;
             options.cpuThreads = runThreads;
             options.log = [] (const juce::String& line) { log (line); };
             const auto loaded = runEngine->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel ("htdemucs.onnx"), options);
@@ -427,51 +571,6 @@ void TrackSession::startSeparation()
         else
         {
             log ("Model already loaded on " + runEngine->getDeviceName());
-        }
-
-        // ---- First GPU run this session: check its numbers against the CPU on
-        // one segment. A driver can run without errors and still compute
-        // garbage (wrong stems, loud bursts); this catches that.
-        if (useGpu && runEngine->isUsingGpu() && ! verified->load())
-        {
-            markGpuWorkStarted ("checking the GPU against the CPU");
-            log ("Checking the GPU's results against the CPU (one segment from the middle of the track)...");
-
-            auto cpuEngine = std::make_shared<OnnxEngine>();
-            OnnxEngine::Options cpuOptions;
-            cpuOptions.cpuThreads = fullCpuThreads;
-            auto checked = cpuEngine->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel ("htdemucs.onnx"), cpuOptions);
-
-            double difference = 1.0;
-            if (checked.wasOk())
-                checked = StemSeparator::compareEngines (*cpuEngine, *runEngine, *mix, sampleRate, difference);
-
-            constexpr double allowed = 0.02;   // float rounding differs a little between GPU and CPU; garbage is far bigger
-            if (checked.wasOk())
-                log ("  GPU vs CPU: largest difference " + juce::String (difference * 100.0, 4) + "% of full scale (allowed "
-                     + juce::String (allowed * 100.0, 1) + "%)");
-
-            if (checked.failed() || difference > allowed || ! runEngine->isUsingGpu())
-            {
-                const auto why = checked.failed() ? "the check couldn't run: " + checked.getErrorMessage()
-                                                  : "its results differ from the CPU's by " + juce::String (difference * 100.0, 2) + "%";
-                log ("  The GPU can't be trusted here (" + why + "): separating on the CPU instead");
-                gpuNoteOverride = "GPU results didn't match the CPU";
-                setSetting ("gpuInaccurate", why);
-                cap.reset();   // card back to normal
-                useGpu = false;
-                gpuGuard.active = false;
-                markGpuWorkFinished();
-                runThreads = fullCpuThreads;
-                runEngine = cpuEngine;
-                if (! runEngine->isLoaded())
-                    return fail ("The CPU engine couldn't be loaded: " + checked.getErrorMessage());
-            }
-            else
-            {
-                verified->store (true);
-                setSetting ("gpuInaccurate", {});
-            }
         }
 
         if (useGpu)
@@ -916,8 +1015,6 @@ void TrackSession::restoreState (const juce::ValueTree& tree)
 
         self->setKeyNotation (tree.getProperty (propNotation).toString() == "camelot" ? TagIO::KeyNotation::camelot
                                                                                       : TagIO::KeyNotation::standard);
-        self->setPreviewVolumeDb ((double) tree.getProperty (propVolume, 0.0));
-
         const auto path = tree.getProperty (propFile).toString();
         if (path.isNotEmpty() && juce::File::isAbsolutePath (path))
         {
@@ -928,6 +1025,10 @@ void TrackSession::restoreState (const juce::ValueTree& tree)
                 self->setBpmMultiplier ((double) tree.getProperty (propMultiplier, 1.0));
             }
         }
+
+        // After loadFile (which starts new songs at -2 dB): a saved project
+        // keeps the volume it was saved with.
+        self->setPreviewVolumeDb ((double) tree.getProperty (propVolume, startVolumeDb));
 
         self->sendChangeMessage();
     };

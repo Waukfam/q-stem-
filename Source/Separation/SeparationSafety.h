@@ -100,6 +100,10 @@ namespace SeparationSafety
     /** Appends one line with a timestamp and flushes it to disk. Thread-safe. */
     void log (const juce::String& line);
 
+    /** "AMD Radeon RX 5600 XT, driver 32.0.21030.2001": the first real
+        graphics card (empty if none / not Windows). */
+    juce::String primaryGpu();
+
     /** Windows version, CPU, RAM, graphics adapters (name, driver, VRAM). */
     juce::StringArray describeSystem();
 }

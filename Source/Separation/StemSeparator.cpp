@@ -167,14 +167,12 @@ static juce::AudioBuffer<float> prepareMix (const juce::AudioBuffer<float>& ster
     return mix;
 }
 
-juce::Result StemSeparator::compareEngines (OnnxEngine& a, OnnxEngine& b, const juce::AudioBuffer<float>& stereo,
-                                            double sampleRate, double& relativeError)
+juce::Result StemSeparator::Probe::prepare (const OnnxEngine& source, const juce::AudioBuffer<float>& stereo, double sampleRate)
 {
-    relativeError = 1.0;
-    if (! a.isLoaded() || ! b.isLoaded())
+    if (! source.isLoaded())
         return juce::Result::fail ("model not loaded");
 
-    const auto& info = a.getModelInfo();
+    const auto& info = source.getModelInfo();
     const auto segment = info.segmentSamples;
     const auto frames = DemucsSpectrogram::numFrames (segment);
     const auto bins = DemucsSpectrogram::numBins;
@@ -184,8 +182,8 @@ juce::Result StemSeparator::compareEngines (OnnxEngine& a, OnnxEngine& b, const 
 
     // One segment from the middle of the track: real music, not a fade-in.
     const auto start = juce::jmax (0, mix.getNumSamples() / 2 - segment / 2);
-    std::vector<float> segmentMix ((size_t) segment * 2, 0.0f);
-    std::vector<float> mag ((size_t) (4 * bins * frames));
+    segmentMix.assign ((size_t) segment * 2, 0.0f);
+    mag.assign ((size_t) (4 * bins * frames), 0.0f);
     DemucsSpectrogram spectrogram;
     for (int ch = 0; ch < 2; ++ch)
     {
@@ -197,10 +195,29 @@ juce::Result StemSeparator::compareEngines (OnnxEngine& a, OnnxEngine& b, const 
                              mag.data() + (size_t) (2 * ch + 1) * (size_t) (bins * frames));
     }
 
-    std::vector<float> specA, timeA, specB, timeB;
-    if (const auto r = a.run (segmentMix.data(), mag.data(), specA, timeA); r.failed())  return r;
-    if (const auto r = b.run (segmentMix.data(), mag.data(), specB, timeB); r.failed())  return r;
-    if (specA.size() != specB.size() || timeA.size() != timeB.size())
+    prepared = true;
+    return juce::Result::ok();
+}
+
+juce::Result StemSeparator::Probe::reference (OnnxEngine& trusted)
+{
+    if (! prepared)
+        return juce::Result::fail ("probe not prepared");
+    const auto r = trusted.run (segmentMix.data(), mag.data(), refSpec, refTime);
+    haveReference = r.wasOk();
+    return r;
+}
+
+juce::Result StemSeparator::Probe::check (OnnxEngine& candidate, double& relativeError)
+{
+    relativeError = 1.0e9;
+    if (! haveReference)
+        return juce::Result::fail ("no reference");
+
+    std::vector<float> spec, time;
+    if (const auto r = candidate.run (segmentMix.data(), mag.data(), spec, time); r.failed())
+        return r;
+    if (spec.size() != refSpec.size() || time.size() != refTime.size())
         return juce::Result::fail ("output sizes differ");
 
     double peak = 0.0, diff = 0.0;
@@ -210,17 +227,27 @@ juce::Result StemSeparator::compareEngines (OnnxEngine& a, OnnxEngine& b, const 
         {
             if (! std::isfinite (y[i]))
             {
-                diff = 1.0e9;   // NaN / infinity from the GPU: clearly wrong
+                diff = 1.0e9;   // NaN / infinity: clearly wrong
                 continue;
             }
             peak = juce::jmax (peak, (double) std::abs (x[i]));
             diff = juce::jmax (diff, (double) std::abs (x[i] - y[i]));
         }
     };
-    compare (timeA, timeB);
-    compare (specA, specB);
+    compare (refTime, time);
+    compare (refSpec, spec);
     relativeError = diff / juce::jmax (1.0e-9, peak);
     return juce::Result::ok();
+}
+
+juce::Result StemSeparator::compareEngines (OnnxEngine& a, OnnxEngine& b, const juce::AudioBuffer<float>& stereo,
+                                            double sampleRate, double& relativeError)
+{
+    relativeError = 1.0;
+    Probe probe;
+    if (auto r = probe.prepare (a, stereo, sampleRate); r.failed())  return r;
+    if (auto r = probe.reference (a); r.failed())                     return r;
+    return probe.check (b, relativeError);
 }
 
 StemSeparator::Options StemSeparator::Options::forQuality (Quality quality)

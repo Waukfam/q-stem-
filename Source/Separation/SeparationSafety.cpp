@@ -290,6 +290,19 @@ namespace SeparationSafety
         writeAndSync (logFile(), juce::Time::getCurrentTime().formatted ("%H:%M:%S") + "  " + line + "\r\n", true);
     }
 
+    juce::String primaryGpu()
+    {
+        for (const auto& line : describeSystem())
+            if (line.startsWith ("GPU ") && ! line.contains ("(software)"))
+            {
+                const auto afterColon = line.fromFirstOccurrenceOf (": ", false, false);
+                // "<name>, <n> GB VRAM, driver <x>" -> "<name>, driver <x>"
+                return afterColon.upToFirstOccurrenceOf (",", false, false) + ", driver "
+                       + afterColon.fromLastOccurrenceOf ("driver ", false, false);
+            }
+        return {};
+    }
+
     juce::StringArray describeSystem()
     {
         juce::StringArray lines;

@@ -135,6 +135,7 @@ public:
     double getPreviewVolumeDb() const noexcept       { return previewVolumeDb; }
     static constexpr double minVolumeDb = -60.0;
     static constexpr double maxVolumeDb = 6.0;
+    static constexpr double startVolumeDb = -2.0;   // where every newly loaded song starts
 
     void   setPlaying (bool shouldPlay);
     bool   isPlaying() const                         { return transport.isPlaying(); }
@@ -170,7 +171,7 @@ private:
     State state;
     int generation = 0;
     TagIO::KeyNotation keyNotation = TagIO::KeyNotation::standard;
-    double previewVolumeDb = 0.0;
+    double previewVolumeDb = startVolumeDb;
 
     // Audio for playback, kept alive while the transport uses it.
     std::shared_ptr<juce::AudioBuffer<float>> audio;

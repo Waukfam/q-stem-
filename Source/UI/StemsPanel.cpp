@@ -364,7 +364,7 @@ juce::String StemsPanel::statusText() const
         {
             // Short: the folder and details are in the tooltip and the Folder button.
             return "Done in " + juce::String (sep.seconds, 1) + " s on " + sep.device
-                   + (sep.gpuNote.isNotEmpty() ? " (no GPU)" : "") + "  \u00b7  " + sep.format;
+                   + (sep.gpuNote.isNotEmpty() ? " (no GPU)" : "") + juce::String::fromUTF8 ("  \xc2\xb7  ") + sep.format;
         }
         case SepStage::failed:    return sep.error;
         case SepStage::cancelled: return "Separation cancelled.";
