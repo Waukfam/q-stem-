@@ -80,23 +80,76 @@ namespace
     StemExporter::Options currentExportOptions()
     {
         StemExporter::Options o;
+        o.format = (StemExporter::Format) TrackSession::getExportFormat();
         o.bits = SeparationSafety::getExportBits();
         const auto d = SeparationSafety::getDither();
         o.dither = d == 0 ? StemExporter::Dither::off : (d == 2 ? StemExporter::Dither::shaped : StemExporter::Dither::tpdf);
+        o.whenClipping = SeparationSafety::getSetting ("whenClipping", "0") == "1" ? StemExporter::WhenClipping::lowerAll
+                                                                                  : StemExporter::WhenClipping::floatWav;
         return o;
     }
 
-    /** "24-bit WAV, TPDF dither" etc. */
+    /** "24-bit WAV, TPDF dither", "MP3 320 kbps", "32-bit float WAV (stems would clip)" etc. */
     juce::String describeExport (const StemExporter::Result& r, const StemExporter::Options& o)
     {
-        if (r.usedFloat || o.bits == 32)
-            return "32-bit float";
-
-        return juce::String (o.bits) + "-bit, "
-               + (o.dither == StemExporter::Dither::off ? juce::String ("no dither")
-                  : o.dither == StemExporter::Dither::shaped ? juce::String ("shaped dither")
-                                                             : juce::String ("TPDF"));
+        juce::String text;
+        if (r.format == StemExporter::Format::mp3)
+            text = "MP3 320 kbps";
+        else if (r.bits == 32)
+            text = "32-bit float WAV";
+        else
+            text = juce::String (r.bits) + "-bit " + StemExporter::formatName (r.format) + ", "
+                   + (o.dither == StemExporter::Dither::off ? juce::String ("no dither")
+                      : o.dither == StemExporter::Dither::shaped ? juce::String ("shaped dither")
+                                                                 : juce::String ("TPDF"));
+        if (r.usedFloat)
+            text << " (stems would clip)";
+        if (r.loweredDb > 0.0)
+            text << ", lowered " << juce::String (r.loweredDb, 1) << " dB to avoid clipping";
+        return text;
     }
+}
+
+//==============================================================================
+int TrackSession::getExportFormat()
+{
+    auto f = juce::jlimit (0, 3, SeparationSafety::getSetting ("exportFormat", "0").getIntValue());
+    if (f == (int) StemExporter::Format::mp3 && ! StemExporter::hasMp3())
+        f = 0;
+    return f;
+}
+
+void TrackSession::setExportFormat (int f)              { SeparationSafety::setSetting ("exportFormat", juce::String (juce::jlimit (0, 3, f))); }
+int TrackSession::getStemsLocation()                    { return juce::jlimit (0, 2, SeparationSafety::getSetting ("stemsLocation", "0").getIntValue()); }
+void TrackSession::setStemsLocation (int where)         { SeparationSafety::setSetting ("stemsLocation", juce::String (juce::jlimit (0, 2, where))); }
+juce::File TrackSession::getCustomStemsFolder()         { return juce::File (SeparationSafety::getSetting ("stemsFolder")); }
+void TrackSession::setCustomStemsFolder (const juce::File& f) { SeparationSafety::setSetting ("stemsFolder", f.getFullPathName()); }
+bool TrackSession::getBpmKeyInNames()                   { return SeparationSafety::getSetting ("bpmKeyInNames", "1") == "1"; }
+void TrackSession::setBpmKeyInNames (bool on)           { SeparationSafety::setSetting ("bpmKeyInNames", on ? "1" : "0"); }
+
+juce::File TrackSession::stemsFolderFor (const juce::File& track)
+{
+    switch (getStemsLocation())
+    {
+        case 1:   // next to the track: "<folder>/<track> - Stems/"
+            if (track.getParentDirectory().isDirectory())
+                return StemExporter::folderFor (track.getParentDirectory(), track, " - Stems");
+            break;
+        case 2:   // a folder of the user's choice
+            if (const auto root = getCustomStemsFolder(); root.isDirectory())
+                return StemExporter::folderFor (root, track);
+            break;
+        default:
+            break;
+    }
+    return StemExporter::folderFor (StemExporter::defaultRoot(), track);
+}
+
+juce::String TrackSession::stemNameSuffix() const
+{
+    if (! getBpmKeyInNames() || state.stage != Stage::ready || ! state.analysis.key.valid || getDisplayBpm() <= 0.0)
+        return {};
+    return TagIO::formatBpm (getDisplayBpm()) + " BPM - " + TagIO::formatKey (state.analysis.key.key, keyNotation);
 }
 
 struct TrackSession::Separated
@@ -305,7 +358,9 @@ void TrackSession::startSeparation()
     const auto fullCpuThreads = SeparationSafety::cpuThreads (SeparationSafety::Processor::cpuFull);
     const auto gentleLevel = juce::jlimit (0, 2, SeparationSafety::getSetting ("gentleLevel", "0").getIntValue());
 
-    const auto quality = (StemSeparator::Quality) SeparationSafety::getQuality();
+    auto quality = (StemSeparator::Quality) SeparationSafety::getQuality();
+    if (quality == StemSeparator::Quality::fineTuned && ! StemSeparator::fineTunedModelsInstalled())
+        quality = StemSeparator::Quality::standard;   // e.g. a build without the specialist models
     const auto fineTuned = quality == StemSeparator::Quality::fineTuned;
     auto separatorOptions = StemSeparator::Options::forQuality (quality);
     separatorOptions.helperThreads = SeparationSafety::helperThreads (processor);
@@ -314,7 +369,9 @@ void TrackSession::startSeparation()
     // trims the average and heat. v0.2.6 measured 55 C max at 1.0, so 0.25
     // keeps it cool while cutting most of the waiting.
     separatorOptions.pauseRatio = gentle ? 0.25 : 0.0;
-    const auto exportOptions = currentExportOptions();
+    auto exportOptions = currentExportOptions();
+    exportOptions.nameSuffix = stemNameSuffix();   // BPM/key, if the analysis is ready
+    const auto stemsFolder = stemsFolderFor (state.file);
 
     // A new engine whenever the processor setting changed (the old one is
     // released once no job uses it). Both GPU modes share one.
@@ -783,7 +840,7 @@ void TrackSession::startSeparation()
         result->names   = stems.names;
         result->seconds = stems.processingSeconds;
         result->device  = stems.device;
-        result->folder  = StemExporter::folderFor (StemExporter::defaultRoot(), track);
+        result->folder  = stemsFolder;
         result->exportOptions = exportOptions;
 
         const auto saved = StemExporter::save (stems.audio, stems.names, sampleRate, result->folder,
@@ -812,7 +869,8 @@ void TrackSession::resaveStems()
     if (! separation.hasStems() || stemAudio == nullptr)
         return;
 
-    const auto options = currentExportOptions();
+    auto options = currentExportOptions();
+    options.nameSuffix = stemNameSuffix();
     const auto thisGeneration = separationGeneration;
     separation.stage = Separation::Stage::saving;
     sendChangeMessage();
@@ -836,6 +894,11 @@ void TrackSession::resaveStems()
             self->separation.stage = TrackSession::Separation::Stage::done;
             if (ok)
             {
+                // A different format or name leaves the old stems behind: remove
+                // them (only Q Stem's own files in the stems folder).
+                for (const auto& old : self->separation.files)
+                    if (! saved.files.contains (old) && old.getParentDirectory() == self->separation.folder)
+                        old.deleteFile();
                 self->separation.files = saved.files;
                 self->separation.savedAsFloat = saved.usedFloat;
                 self->separation.format = describeExport (saved, options);
@@ -935,14 +998,35 @@ void TrackSession::applySeparationFailure (int thisGeneration, juce::String erro
 
 void TrackSession::writeTagsToStems()
 {
-    // Stems carry the track's BPM and key, so rekordbox/Serato and DAWs that
-    // read tags show them. Best effort: a stem that can't be tagged is still fine.
-    if (! separation.hasStems() || state.stage != Stage::ready
-        || ! state.analysis.key.valid || getDisplayBpm() <= 0.0)
+    if (! separation.hasStems() || separation.stage == Separation::Stage::saving)
         return;
 
-    for (const auto& file : separation.files)
-        TagIO::write (file, getDisplayBpm(), state.analysis.key.key, keyNotation);
+    // 1. File names follow the BPM/key setting: "<track> - Vocals - 124 BPM - 8A.wav"
+    //    (or without it). Stems saved before the analysis finished, or before a
+    //    key-notation change, get renamed here. A stem that can't be renamed
+    //    (open in a DAW) keeps its name.
+    const auto suffix = stemNameSuffix();
+    const auto base = juce::File::createLegalFileName (state.file.getFileNameWithoutExtension()).trim();
+    auto renamed = false;
+    for (int i = 0; i < separation.files.size() && i < separation.names.size(); ++i)
+    {
+        const auto file = separation.files[i];
+        const auto wanted = file.getSiblingFile (StemExporter::fileNameFor (base, separation.names[i], suffix, file.getFileExtension()));
+        if (wanted != file && file.existsAsFile() && ! wanted.exists() && file.moveFileTo (wanted))
+        {
+            separation.files.set (i, wanted);
+            renamed = true;
+        }
+    }
+
+    // 2. Tags: stems carry the track's BPM and key, so rekordbox/Serato and DAWs
+    //    that read tags show them. Best effort: a stem that can't be tagged is still fine.
+    if (state.stage == Stage::ready && state.analysis.key.valid && getDisplayBpm() > 0.0)
+        for (const auto& file : separation.files)
+            TagIO::write (file, getDisplayBpm(), state.analysis.key.key, keyNotation);
+
+    if (renamed)
+        sendChangeMessage();
 }
 
 void TrackSession::setStemMuted (int index, bool shouldMute)
@@ -1013,8 +1097,11 @@ void TrackSession::setBpmMultiplier (double multiplier)
 
 void TrackSession::setKeyNotation (TagIO::KeyNotation notation)
 {
+    const auto changed = keyNotation != notation;
     keyNotation = notation;
     updatePersistedState();
+    if (changed)
+        writeTagsToStems();   // stem names and tags follow the notation
     sendChangeMessage();
 }
 

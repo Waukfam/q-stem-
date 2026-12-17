@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 2, stem separation (v0.2.7, Fine-tuned quality + faster GPU gentle).**
+> **Current stage: Milestone 3, workspace (v0.3.0: export choices, BPM/key in stem names, one window).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -123,16 +123,22 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.2.7
+## Test checklist for v0.3.0
 
-1. **Install** v0.2.7 (bigger download: it now includes the four Fine-tuned models).
-2. **Standard on GPU (gentle):** separate the same track as before. It should be faster than
-   v0.2.6 (shorter rests between segments; the power limit is unchanged).
-3. **Fine-tuned on GPU (gentle):** Options (⚙) → *Fine-tuned*. Separate the same track. It runs
-   four models one after another (the log says "Model 1/4" ... "Model 4/4"); target 2–3 minutes
-   for a 4-minute track.
-4. Compare **vocals** and **other** between Standard, High and Fine-tuned by ear.
-5. Send the **logs** (time per run, GPU check line) and which one sounds best.
+1. **One window:** with Q Stem open, click its icon again (Start menu, taskbar or desktop). The open
+   window should come to the front; no second copy starts.
+2. **Fine-tuned is the default:** Options (⚙): *Fine-tuned* is ticked.
+3. **BPM and key on stems:** separate a track. The files read like
+   `Track - Vocals - 124 BPM - 8A.wav` (the key follows Camelot/standard, as chosen in Q Stem).
+   Options → *Add BPM and key to stem file names* turns it off/on (renames the saved stems).
+4. **Export choices** (Options → *Stem files*):
+   - *Format*: WAV, AIFF, FLAC, MP3 320 kbps. Changing it re-saves the current stems.
+   - *Bit depth*: 16/24-bit, 32-bit float (WAV only).
+   - *If stems would clip*: keep 32-bit float WAV (default), or turn all stems down equally and
+     keep the chosen format.
+   - *Save stems to*: Desktop\Q Stem, next to the original track, or a folder you choose.
+5. Drag the stems into Studio Pro: they should line up with the original (MP3 may sit a few ms
+   off in hosts that ignore the LAME header; WAV/AIFF/FLAC are sample-exact).
 
 Why GPU stems were wrong before v0.2.6: see [docs/GPU-DIAGNOSIS.md](docs/GPU-DIAGNOSIS.md).
 
