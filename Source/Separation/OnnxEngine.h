@@ -50,6 +50,9 @@ public:
             ("metacommands"); use DirectML's generic shaders instead. Slower,
             but avoids driver bugs that return wrong numbers. */
         bool disableMetacommands = false;
+        /** DirectML: run the operations one by one instead of compiling the
+            whole model into a single DirectML graph ("graph fusion"). */
+        bool disableGraphFusion = false;
         /** Graph optimisation: 0 none, 1 basic, 2 extended, 3 all (default). */
         int graphOptimization = 3;
         /** Diagnosis only (Windows): run DirectML on Microsoft's software GPU

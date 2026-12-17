@@ -88,6 +88,7 @@ struct OnnxEngine::Impl
     juce::String runtimeVersion;
     int cpuThreads = 0;
     bool disableMetacommands = false;
+    bool disableGraphFusion = false;
     int graphOptimization = 3;
     bool useSoftwareGpu = false;
     juce::File runtimeFile;
@@ -124,6 +125,12 @@ struct OnnxEngine::Impl
                 // DirectML requires these two settings.
                 options.DisableMemPattern();
                 options.SetExecutionMode (ExecutionMode::ORT_SEQUENTIAL);
+
+                // DirectML compiles the whole model into one graph unless told not to
+                // (this ignores the optimisation level). Some drivers/builds get that
+                // single huge graph wrong, so it can be switched off.
+                if (disableGraphFusion)
+                    options.AddConfigEntry ("ep.dml.disable_graph_fusion", "1");
 
                 if (useSoftwareGpu)
                 {
@@ -183,6 +190,7 @@ struct OnnxEngine::Impl
             }
 
             note (gpu ? "Creating the DirectML (GPU) session (driver kernels " + juce::String (disableMetacommands ? "off" : "on")
+                        + ", graph fusion " + juce::String (disableGraphFusion ? "off" : "on")
                         + ", graph optimisation level " + juce::String (graphOptimization) + "): compiling the model for the graphics card..."
                       : "Creating the CPU session (" + (cpuThreads > 0 ? juce::String (cpuThreads) + (cpuThreads == 1 ? " thread" : " threads") : juce::String ("all cores")) + ")...");
             const auto started = juce::Time::getMillisecondCounterHiRes();
@@ -270,6 +278,7 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
     const auto preferGpu = loadOptions.preferGpu;
     impl->cpuThreads = loadOptions.cpuThreads;
     impl->disableMetacommands = loadOptions.disableMetacommands;
+    impl->disableGraphFusion = loadOptions.disableGraphFusion;
     impl->graphOptimization = loadOptions.graphOptimization;
     impl->useSoftwareGpu = loadOptions.useSoftwareGpu;
     impl->runtimeFile = runtimeLibrary;

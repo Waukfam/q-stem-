@@ -88,9 +88,15 @@ namespace
         return d;
     }
 
+    bool gNoFusion = false, gNoMetacommands = false;
+    int gOpt = 3;
+
     juce::Result load (OnnxEngine& engine, const juce::File& runtime, const juce::File& model, const juce::String& kind)
     {
         OnnxEngine::Options o;
+        o.disableGraphFusion = gNoFusion;
+        o.disableMetacommands = gNoMetacommands;
+        o.graphOptimization = gOpt;
         o.preferGpu = kind != "cpu";
         o.fallBackToCpu = false;
         o.useSoftwareGpu = kind == "warp";
@@ -107,6 +113,9 @@ int main (int argc, char** argv)
 
     const juce::File runtime (arg (args, "--runtime"));
     const juce::File model (arg (args, "--model"));
+    gNoFusion = args.contains ("--no-fusion");
+    gNoMetacommands = args.contains ("--no-metacommands");
+    gOpt = arg (args, "--opt", "3").getIntValue();
     const juce::File folded (arg (args, "--folded"));
     const juce::File debugModel (arg (args, "--debug-model"));
     const juce::File debugList (arg (args, "--debug-list"));
@@ -211,7 +220,8 @@ int main (int argc, char** argv)
     // ---- Final outputs, for the model and (optionally) its folded version.
     auto finalCheck = [&] (const juce::File& file, const juce::String& label)
     {
-        say ("Final outputs, " + label + " (" + file.getFileName() + "):");
+        say ("Final outputs, " + label + " (" + file.getFileName() + "), graph fusion " + (gNoFusion ? "off" : "on")
+             + ", optimisation " + juce::String (gOpt) + ":");
         OnnxEngine reference, candidate;
         StemSeparator::Probe p;
         if (auto r = load (reference, runtime, file, "cpu"); r.failed())        { say ("DIAG: " + label + ": CPU load failed: " + r.getErrorMessage()); return; }
@@ -221,13 +231,13 @@ int main (int argc, char** argv)
         double difference = 0.0;
         const auto started = juce::Time::getMillisecondCounterHiRes();
         if (auto r = p.check (candidate, difference); r.failed())              { say ("DIAG: " + label + ": candidate run failed: " + r.getErrorMessage()); return; }
-        say ("DIAG: " + label + ": " + candidateKind + " vs CPU difference " + juce::String (difference * 100.0, 6) + "% of full scale -> "
+        say ("DIAG: " + label + (gNoFusion ? " [fusion off" : " [fusion on") + ", opt " + juce::String (gOpt) + "]: " + candidateKind + " vs CPU difference " + juce::String (difference * 100.0, 6) + "% of full scale -> "
              + (difference <= 0.02 ? "CORRECT" : "WRONG") + " (" + juce::String ((juce::Time::getMillisecondCounterHiRes() - started) / 1000.0, 1) + " s)");
     };
 
-    finalCheck (model, "model");
+    finalCheck (model, arg (args, "--label", "model"));
     if (folded.existsAsFile())
-        finalCheck (folded, "folded model");
+        finalCheck (folded, arg (args, "--second-label", "folded model"));
 
     // ---- Bisection over intermediates.
     if (! debugModel.existsAsFile() || ! debugList.existsAsFile())

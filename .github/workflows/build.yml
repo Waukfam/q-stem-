@@ -81,7 +81,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: diag
-          key: htdemucs-diag-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/model-requirements.txt', 'tools/fold_constants.py', 'tools/make_op_zoo.py') }}
+          key: htdemucs-diag-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/model-requirements.txt', 'tools/fold_constants.py', 'tools/make_op_zoo.py', 'tools/rewrite_for_directml.py') }}
 
       - name: Set up Python (diagnosis models)
         if: steps.diag-cache.outputs.cache-hit != 'true'
@@ -96,6 +96,7 @@ jobs:
           mkdir -p diag
           python tools/fold_constants.py model/htdemucs.onnx diag/htdemucs_folded.onnx
           python tools/make_op_zoo.py diag/htdemucs_folded.onnx diag/zoo
+          python tools/rewrite_for_directml.py model/htdemucs.onnx diag/htdemucs_rewritten.onnx
           ls -la diag; du -sh diag/zoo
 
       - name: Hand the diagnosis models to the Windows build
@@ -279,9 +280,16 @@ jobs:
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Recurse build -Filter QStemGpuDiag.exe | Select-Object -First 1
-          # Every distinct operation of the model, alone: CPU vs DirectML (WARP).
-          & $exe.FullName --runtime "$PWD\bundle\Runtime\onnxruntime.dll" `
-              --zoo "$PWD\diag\zoo" --candidate warp --threshold 0.001 2>&1 | Tee-Object -FilePath gpu-diag.log
+          # Whole model on DirectML (WARP) vs CPU, in three variants:
+          #  1. graph fusion off (operations run one by one, like the op test that passed)
+          #  2. normalisation rewritten as plain arithmetic, fusion on
+          #  3. both
+          $rt = "$PWD\bundle\Runtime\onnxruntime.dll"
+          $orig = "$PWD\bundle\Models\htdemucs.onnx"
+          $rw = "$PWD\diag\htdemucs_rewritten.onnx"
+          & $exe.FullName --runtime $rt --model $orig --candidate warp --no-fusion 2>&1 | Tee-Object -FilePath gpu-diag.log
+          & $exe.FullName --runtime $rt --model $rw --label "rewritten model" --candidate warp 2>&1 | Tee-Object -FilePath gpu-diag.log -Append
+          & $exe.FullName --runtime $rt --model $rw --label "rewritten model" --candidate warp --no-fusion 2>&1 | Tee-Object -FilePath gpu-diag.log -Append
           "## GPU diagnosis (WARP vs CPU)" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           Select-String -Path gpu-diag.log -Pattern '^DIAG:' | ForEach-Object { "- " + $_.Line } | Out-File -Append $env:GITHUB_STEP_SUMMARY
 
