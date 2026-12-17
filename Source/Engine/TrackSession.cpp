@@ -305,9 +305,15 @@ void TrackSession::startSeparation()
     const auto fullCpuThreads = SeparationSafety::cpuThreads (SeparationSafety::Processor::cpuFull);
     const auto gentleLevel = juce::jlimit (0, 2, SeparationSafety::getSetting ("gentleLevel", "0").getIntValue());
 
-    auto separatorOptions = StemSeparator::Options::forQuality ((StemSeparator::Quality) SeparationSafety::getQuality());
+    const auto quality = (StemSeparator::Quality) SeparationSafety::getQuality();
+    const auto fineTuned = quality == StemSeparator::Quality::fineTuned;
+    auto separatorOptions = StemSeparator::Options::forQuality (quality);
     separatorOptions.helperThreads = SeparationSafety::helperThreads (processor);
-    separatorOptions.pauseRatio = gentle ? 1.0 : 0.0;   // gentle: rest as long as each segment took
+    // Gentle: a short rest after each segment. The power limit is what keeps
+    // the card's peak draw down (~75-80 W measured at -50%); the rest only
+    // trims the average and heat. v0.2.6 measured 55 C max at 1.0, so 0.25
+    // keeps it cool while cutting most of the waiting.
+    separatorOptions.pauseRatio = gentle ? 0.25 : 0.0;
     const auto exportOptions = currentExportOptions();
 
     // A new engine whenever the processor setting changed (the old one is
@@ -318,8 +324,10 @@ void TrackSession::startSeparation()
         engine = std::make_shared<OnnxEngine>();
         engineSettingsKey = settingsKey;
         engineVerified = std::make_shared<std::atomic<bool>> (false);
+        specialistsVerified = std::make_shared<std::atomic<bool>> (false);
     }
     const auto verified = engineVerified;
+    const auto specialistsChecked = specialistsVerified;
 
     // Clear any previous stems from the preview before starting again.
     if (memorySource != nullptr)
@@ -349,7 +357,8 @@ void TrackSession::startSeparation()
         const juce::String modeName = processor == Processor::gpu ? "GPU (fast)"
                                     : gentle ? "GPU (gentle, level " + juce::String (gentleLevel) + ")"
                                     : processor == Processor::cpuLight ? "CPU (light)" : "CPU (full)";
-        const juce::String qualityName = separatorOptions.shifts > 0 ? "High" : (separatorOptions.overlap < 0.2 ? "Quick" : "Standard");
+        const juce::String qualityName = fineTuned ? "Fine-tuned (4 specialist models)"
+                                       : separatorOptions.shifts > 0 ? "High" : (separatorOptions.overlap < 0.2 ? "Quick" : "Standard");
 
         beginLog (track.getFileName() + " on " + modeName + ", " + qualityName + " quality, Q Stem " + juce::String (JucePlugin_VersionString));
         log ("Track: " + juce::String (mix->getNumSamples() / sampleRate, 1) + " s at " + juce::String (sampleRate, 0)
@@ -614,7 +623,7 @@ void TrackSession::startSeparation()
             };
         }
 
-        const auto separated = StemSeparator::separate (*runEngine, *mix, sampleRate, stems, [&] (float progress)
+        auto reportProgress = [&] (float progress)
         {
             // Every 10%: enough to see how far a run got, without hammering the disk.
             const auto percent = juce::roundToInt (progress * 100.0f);
@@ -627,7 +636,112 @@ void TrackSession::startSeparation()
 
             post ([thisGeneration, progress, device = deviceLabel()] (TrackSession& self)
                   { self.applySeparationProgress (thisGeneration, Separation::Stage::separating, progress, device); });
-        }, shouldAbort, opts);
+        };
+
+        auto separated = juce::Result::ok();
+        if (! fineTuned)
+        {
+            separated = StemSeparator::separate (*runEngine, *mix, sampleRate, stems, reportProgress, shouldAbort, opts);
+        }
+        else
+        {
+            // HTDemucs-FT: four specialists, one per stem, run one after the
+            // other on the same processor (and GPU settings) as the checked
+            // engine. Only one is in memory at a time.
+            auto specialistOptions = runEngine->getLoadOptions();
+            specialistOptions.log = [] (const juce::String& line) { log ("    " + line); };
+            const auto files = StemSeparator::fineTunedModelFiles();
+            stems.sampleRate = sampleRate;
+
+            for (int m = 0; m < files.size() && separated.wasOk(); ++m)
+            {
+                if (shouldAbort())
+                {
+                    separated = juce::Result::fail ("Cancelled.");
+                    break;
+                }
+
+                log ("Model " + juce::String (m + 1) + "/" + juce::String (files.size()) + ": " + files[m]);
+                auto specialist = std::make_shared<OnnxEngine>();
+                auto loaded = specialist->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (files[m]), specialistOptions);
+                if (loaded.wasOk() && specialistOptions.preferGpu && ! specialist->isUsingGpu())
+                    loaded = juce::Result::fail ("fell back to the CPU: " + specialist->getGpuNote());
+
+                // First GPU use this session: check one specialist against the CPU too.
+                if (loaded.wasOk() && specialist->isUsingGpu() && ! specialistsChecked->load())
+                {
+                    auto cpuCheck = std::make_shared<OnnxEngine>();
+                    OnnxEngine::Options cpuOptions;
+                    cpuOptions.cpuThreads = fullCpuThreads;
+                    StemSeparator::Probe probe;
+                    double difference = 1.0e9;
+                    auto checked = cpuCheck->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (files[m]), cpuOptions);
+                    if (checked.wasOk()) checked = probe.prepare (*cpuCheck, *mix, sampleRate);
+                    if (checked.wasOk()) checked = probe.reference (*cpuCheck);
+                    if (checked.wasOk()) checked = probe.check (*specialist, difference);
+                    if (checked.wasOk())
+                        log ("    GPU vs CPU difference: " + juce::String (difference * 100.0, 5) + "% of full scale -> "
+                             + (difference <= 0.02 ? "correct" : "WRONG"));
+                    if (checked.failed() || difference > 0.02)
+                        loaded = juce::Result::fail (checked.failed() ? checked.getErrorMessage() : juce::String ("wrong results on the GPU"));
+                    else
+                        specialistsChecked->store (true);
+                }
+
+                if (loaded.failed())
+                {
+                    if (! specialistOptions.preferGpu)
+                    {
+                        separated = loaded;
+                        break;
+                    }
+                    // GPU trouble with the specialists: finish on the CPU (safe, slower).
+                    log ("    Fine-tuned models can't use the GPU (" + loaded.getErrorMessage() + "): using the CPU for them.");
+                    fallBackToCpu (nullptr, "fine-tuned models: " + loaded.getErrorMessage());
+                    opts.pauseRatio = 0.0;
+                    specialistOptions = {};
+                    specialistOptions.cpuThreads = runThreads;
+                    specialistOptions.log = [] (const juce::String& line) { log ("    " + line); };
+                    specialist = std::make_shared<OnnxEngine>();
+                    if (auto r = specialist->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (files[m]), specialistOptions); r.failed())
+                    {
+                        separated = r;
+                        break;
+                    }
+                }
+
+                const auto& info = specialist->getModelInfo();
+                const auto index = info.sources.indexOf (info.onlySource);
+                if (info.onlySource.isEmpty() || index < 0)
+                {
+                    separated = juce::Result::fail (files[m] + " isn't a fine-tuned specialist model (reinstall Q Stem).");
+                    break;
+                }
+
+                auto modelOptions = opts;
+                modelOptions.onlySource = index;
+                if (cap != nullptr)
+                    modelOptions.onSegment = [&, m] (int done, int total, double seconds)
+                    {
+                        log ("model " + juce::String (m + 1) + " segment " + juce::String (done) + "/" + juce::String (total) + ": "
+                             + juce::String (seconds, 2) + " s, " + cap->readings());
+                    };
+
+                StemSeparator::Stems one;
+                const auto count = (float) files.size();
+                separated = StemSeparator::separate (*specialist, *mix, sampleRate, one,
+                                                     [&, m, count] (float p) { reportProgress (((float) m + p) / count); },
+                                                     shouldAbort, modelOptions);
+                if (separated.wasOk())
+                {
+                    stems.names.add (one.names[0]);
+                    stems.audio.push_back (std::move (one.audio[0]));
+                    stems.segments += one.segments;
+                }
+            }
+
+            stems.processingSeconds = (juce::Time::getMillisecondCounterHiRes() - separationStarted) / 1000.0;
+        }
 
         // GPU work is over (finished, failed or cancelled): put the card back.
         cap.reset();

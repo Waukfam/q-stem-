@@ -30,6 +30,8 @@ public:
         double       sampleRate = 44100.0;
         int          segmentSamples = 0;
         juce::String name;
+        /** A specialist (e.g. HTDemucs-FT) is only trusted for this source; empty = all. */
+        juce::String onlySource;
     };
 
     OnnxEngine();
@@ -91,6 +93,8 @@ public:
     juce::String getDeviceName() const;          // "GPU (DirectML)" or "CPU"
     juce::String getGpuNote() const;             // why the GPU isn't being used (empty if it is)
     bool isUsingGpu() const noexcept;
+    /** The options of the last load() (to load another model the same way). */
+    const Options& getLoadOptions() const noexcept;
 
     /** One segment through the network. 'mix' is [2, segment], 'mag' is
         [4, 2048, frames]. Outputs: spec [S, 4, 2048, frames], time [S, 2, segment].

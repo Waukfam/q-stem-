@@ -226,6 +226,34 @@ public:
             compareWith ("quick", StemSeparator::Options::forQuality (StemSeparator::Quality::quick), 3);
             compareWith ("high", StemSeparator::Options::forQuality (StemSeparator::Quality::high), 8);
 
+            // Fine-tuned specialists keep one stem: it must be identical to that
+            // stem of a full run (same model, same segments).
+            beginTest ("One-stem mode (fine-tuned specialists) matches the full run");
+            {
+                for (int source = 0; source < 4; ++source)
+                {
+                    StemSeparator::Options one;
+                    one.onlySource = source;
+                    StemSeparator::Stems single;
+                    const auto r = StemSeparator::separate (engine, mix, 44100.0, single, {}, {}, one);
+                    expect (r.wasOk(), r.getErrorMessage());
+                    if (r.failed())
+                        continue;
+                    expectEquals ((int) single.audio.size(), 1);
+                    expectEquals (single.names[0], stems.names[source]);
+                    float diff = 0.0f;
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < length; ++i)
+                            diff = juce::jmax (diff, std::abs (single.audio[0].getSample (ch, i) - stems.audio[(size_t) source].getSample (ch, i)));
+                    expectLessThan (diff, 1.0e-6f, "one-stem result differs from the full run");
+                }
+                StemSeparator::Options bad;
+                bad.onlySource = 4;
+                StemSeparator::Stems none;
+                expect (StemSeparator::separate (engine, mix, 44100.0, none, {}, {}, bad).failed(), "out-of-range stem accepted");
+                expect (! engine.getModelInfo().onlySource.isNotEmpty(), "the standard model isn't a specialist");
+            }
+
             beginTest ("GPU accuracy check: two healthy engines agree");
             {
                 OnnxEngine other;

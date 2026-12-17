@@ -83,7 +83,7 @@ Source: "{#ArtefactsDir}\VST3\{#AppName}.vst3\*"; DestDir: "{commoncf64}\VST3\{#
 Source: "{#ArtefactsDir}\Standalone\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 ; Separation runtime and model (shared by the app and the plugin)
 Source: "{#BundleDir}\Runtime\*"; DestDir: "{app}\Runtime"; Flags: ignoreversion
-Source: "{#BundleDir}\Models\htdemucs.onnx"; DestDir: "{app}\Models"; Flags: ignoreversion
+Source: "{#BundleDir}\Models\*.onnx"; DestDir: "{app}\Models"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"

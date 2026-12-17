@@ -250,6 +250,19 @@ juce::Result StemSeparator::compareEngines (OnnxEngine& a, OnnxEngine& b, const 
     return probe.check (b, relativeError);
 }
 
+juce::StringArray StemSeparator::fineTunedModelFiles()
+{
+    return { "htdemucs_ft_drums.onnx", "htdemucs_ft_bass.onnx", "htdemucs_ft_other.onnx", "htdemucs_ft_vocals.onnx" };
+}
+
+bool StemSeparator::fineTunedModelsInstalled()
+{
+    for (const auto& file : fineTunedModelFiles())
+        if (! OnnxEngine::findModel (file).existsAsFile())
+            return false;
+    return true;
+}
+
 StemSeparator::Options StemSeparator::Options::forQuality (Quality quality)
 {
     Options o;
@@ -258,6 +271,7 @@ StemSeparator::Options StemSeparator::Options::forQuality (Quality quality)
         case Quality::quick:    o.overlap = 0.1;  o.shifts = 0; break;
         case Quality::standard: o.overlap = 0.25; o.shifts = 0; break;
         case Quality::high:     o.overlap = 0.25; o.shifts = 2; break;
+        case Quality::fineTuned: o.overlap = 0.25; o.shifts = 0; break;
     }
     return o;
 }
@@ -274,7 +288,15 @@ juce::Result StemSeparator::separate (OnnxEngine& engine, const juce::AudioBuffe
 
     const auto started = juce::Time::getMillisecondCounterHiRes();
     const auto& info = engine.getModelInfo();
-    const auto numSources = info.sources.size();
+    if (options.onlySource >= info.sources.size())
+        return juce::Result::fail ("The model has no stem number " + juce::String (options.onlySource) + ".");
+
+    // The model's sources to compute ('kept'), and where each goes in the result.
+    std::vector<int> kept;
+    for (int s = 0; s < info.sources.size(); ++s)
+        if (options.onlySource < 0 || s == options.onlySource)
+            kept.push_back (s);
+    const auto numSources = (int) kept.size();
     const auto segment = info.segmentSamples;
     const auto frames = DemucsSpectrogram::numFrames (segment);
     const auto bins = DemucsSpectrogram::numBins;
@@ -375,7 +397,8 @@ juce::Result StemSeparator::separate (OnnxEngine& engine, const juce::AudioBuffe
             const auto trim = delta / 2;
             parallelFor (numSources * 2, workers, [&] (int task, int worker)
             {
-                const auto s = task / 2, ch = task % 2;
+                const auto k = task / 2, ch = task % 2;   // k: result slot
+                const auto s = kept[(size_t) k];          // s: the model's source
                 auto& scratch = rebuilt[(size_t) worker];
 
                 const auto* time = timeOut.data() + ((size_t) s * 2 + (size_t) ch) * (size_t) segment;
@@ -384,7 +407,7 @@ juce::Result StemSeparator::separate (OnnxEngine& engine, const juce::AudioBuffe
                 const auto* specBase = specOut.data() + ((size_t) s * 4 + (size_t) (2 * ch)) * (size_t) (bins * frames);
                 spectrograms[(size_t) worker]->inverseAdd (specBase, specBase + (size_t) (bins * frames), segment, scratch.data());
 
-                auto* out = dest[(size_t) s].getWritePointer (ch);
+                auto* out = dest[(size_t) k].getWritePointer (ch);
                 for (int i = 0; i < chunkLength; ++i)
                     out[offset + i] += weight[(size_t) i] * scratch[(size_t) (trim + i)];
             });
@@ -471,7 +494,9 @@ juce::Result StemSeparator::separate (OnnxEngine& engine, const juce::AudioBuffe
         }
     }
 
-    result.names = info.sources;
+    result.names.clear();
+    for (auto s : kept)
+        result.names.add (info.sources[s]);
     result.audio.clear();
     for (auto& buffer : out)
         result.audio.push_back (resample (buffer, info.sampleRate, sampleRate, originalLength));

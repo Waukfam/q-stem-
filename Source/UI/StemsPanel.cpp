@@ -2,6 +2,7 @@
 #include "QStemLookAndFeel.h"
 #include "Theme.h"
 #include "Separation/SeparationSafety.h"
+#include "Separation/StemSeparator.h"
 
 using namespace QStemTheme;
 using SepStage = TrackSession::Separation::Stage;
@@ -498,6 +499,8 @@ void StemsPanel::showOptionsMenu()
     menu.addItem (101, "Quick: less overlap, ~15% faster, a little rougher", true, quality == 0);
     menu.addItem (102, "Standard: Demucs default", true, quality == 1);
     menu.addItem (103, "High: 2 passes averaged, smoother, ~2x the time", true, quality == 2);
+    menu.addItem (104, "Fine-tuned: 4 specialist models, cleanest vocals/music, ~4x the time",
+                  StemSeparator::fineTunedModelsInstalled(), quality == 3);
 
     const auto bits = getExportBits();
     menu.addSectionHeader ("Stem files (WAV)");
@@ -524,7 +527,7 @@ void StemsPanel::showOptionsMenu()
             return;
 
         auto exportChanged = false;
-        if (id >= 101 && id <= 103)       setQuality (id - 101);
+        if (id >= 101 && id <= 104)       setQuality (id - 101);
         else if (id >= 216 && id <= 232) { setExportBits (id - 200); exportChanged = true; }
         else if (id >= 300 && id <= 302) { setDither (id - 300); exportChanged = true; }
         else if (id >= 400 && id <= 402)  setSetting ("gentleLevel", juce::String (id - 400));

@@ -83,6 +83,7 @@ struct OnnxEngine::Impl
     std::unique_ptr<Ort::Session> session;
     juce::File modelFile;
     ModelInfo info;
+    OnnxEngine::Options loadOptions;
     bool usingGpu = false;
     juce::String deviceNote;   // e.g. why the GPU isn't being used
     juce::String runtimeVersion;
@@ -279,6 +280,7 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
     impl->cpuThreads = loadOptions.cpuThreads;
     impl->disableMetacommands = loadOptions.disableMetacommands;
     impl->disableGraphFusion = loadOptions.disableGraphFusion;
+    impl->loadOptions = loadOptions;
     impl->graphOptimization = loadOptions.graphOptimization;
     impl->useSoftwareGpu = loadOptions.useSoftwareGpu;
     impl->runtimeFile = runtimeLibrary;
@@ -360,6 +362,7 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
         impl->info.sampleRate = lookup (metadata, "qstem.samplerate").getDoubleValue();
         impl->info.segmentSamples = lookup (metadata, "qstem.segment_samples").getIntValue();
         impl->info.name = lookup (metadata, "qstem.model");
+        impl->info.onlySource = lookup (metadata, "qstem.only_source");
     }
     catch (const Ort::Exception& e)
     {
@@ -375,6 +378,7 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
 bool OnnxEngine::isLoaded() const noexcept                         { return impl->session != nullptr; }
 const OnnxEngine::ModelInfo& OnnxEngine::getModelInfo() const noexcept { return impl->info; }
 bool OnnxEngine::isUsingGpu() const noexcept                       { return impl->usingGpu; }
+const OnnxEngine::Options& OnnxEngine::getLoadOptions() const noexcept { return impl->loadOptions; }
 
 juce::String OnnxEngine::getDeviceName() const
 {
