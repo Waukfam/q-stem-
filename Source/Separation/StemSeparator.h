@@ -55,6 +55,22 @@ namespace StemSeparator
         static Options forQuality (Quality);
     };
 
+    /** Checks engines against a reference on one segment from the middle of
+        the track: prepare() once, reference() with the trusted engine (CPU),
+        then check() any number of candidates (GPU settings). */
+    class Probe
+    {
+    public:
+        juce::Result prepare (const OnnxEngine& modelInfoSource, const juce::AudioBuffer<float>& stereo, double sampleRate);
+        juce::Result reference (OnnxEngine& trusted);
+        /** Largest difference relative to the reference's peak. NaN/inf -> huge. */
+        juce::Result check (OnnxEngine& candidate, double& relativeError);
+
+    private:
+        std::vector<float> segmentMix, mag, refSpec, refTime;
+        bool prepared = false, haveReference = false;
+    };
+
     /** Runs one segment from the middle of the track through both engines
         (e.g. GPU and CPU) and reports the largest difference relative to
         'a''s peak output. Used to check a GPU's results are trustworthy. */

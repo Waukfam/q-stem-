@@ -82,6 +82,8 @@ struct OnnxEngine::Impl
     juce::String deviceNote;   // e.g. why the GPU isn't being used
     juce::String runtimeVersion;
     int cpuThreads = 0;
+    bool disableMetacommands = false;
+    int graphOptimization = 3;
     std::function<void (const juce::String&)> log;
 
     void note (const juce::String& line) const
@@ -95,7 +97,10 @@ struct OnnxEngine::Impl
         try
         {
             Ort::SessionOptions options;
-            options.SetGraphOptimizationLevel (GraphOptimizationLevel::ORT_ENABLE_ALL);
+            options.SetGraphOptimizationLevel (graphOptimization <= 0 ? GraphOptimizationLevel::ORT_DISABLE_ALL
+                                               : graphOptimization == 1 ? GraphOptimizationLevel::ORT_ENABLE_BASIC
+                                               : graphOptimization == 2 ? GraphOptimizationLevel::ORT_ENABLE_EXTENDED
+                                                                        : GraphOptimizationLevel::ORT_ENABLE_ALL);
 
             // Power: a fixed, modest number of CPU threads, and no spinning
             // (ONNX Runtime otherwise keeps idle threads busy-waiting at 100%).
@@ -113,20 +118,31 @@ struct OnnxEngine::Impl
                 options.DisableMemPattern();
                 options.SetExecutionMode (ExecutionMode::ORT_SEQUENTIAL);
 
-                const OrtDmlApi* dml = nullptr;
-                Ort::ThrowOnError (Ort::GetApi().GetExecutionProviderApi ("DML", ORT_API_VERSION,
-                                                                          reinterpret_cast<const void**> (&dml)));
-                if (dml == nullptr)
-                    throw Ort::Exception ("DirectML isn't available in this ONNX Runtime build", ORT_FAIL);
+                if (disableMetacommands)
+                {
+                    // The generic API is the one that takes DirectML's options.
+                    const char* keys[]   = { "device_id", "disable_metacommands" };
+                    const char* values[] = { "0", "true" };
+                    Ort::ThrowOnError (Ort::GetApi().SessionOptionsAppendExecutionProvider (options, "DML", keys, values, 2));
+                }
+                else
+                {
+                    const OrtDmlApi* dml = nullptr;
+                    Ort::ThrowOnError (Ort::GetApi().GetExecutionProviderApi ("DML", ORT_API_VERSION,
+                                                                              reinterpret_cast<const void**> (&dml)));
+                    if (dml == nullptr)
+                        throw Ort::Exception ("DirectML isn't available in this ONNX Runtime build", ORT_FAIL);
 
-                Ort::ThrowOnError (dml->SessionOptionsAppendExecutionProvider_DML (options, 0));
+                    Ort::ThrowOnError (dml->SessionOptionsAppendExecutionProvider_DML (options, 0));
+                }
                #else
                 error = "GPU acceleration is only available on Windows (DirectML)";
                 return nullptr;
                #endif
             }
 
-            note (gpu ? "Creating the DirectML (GPU) session: compiling the model for the graphics card..."
+            note (gpu ? "Creating the DirectML (GPU) session (driver kernels " + juce::String (disableMetacommands ? "off" : "on")
+                        + ", graph optimisation level " + juce::String (graphOptimization) + "): compiling the model for the graphics card..."
                       : "Creating the CPU session (" + (cpuThreads > 0 ? juce::String (cpuThreads) + (cpuThreads == 1 ? " thread" : " threads") : juce::String ("all cores")) + ")...");
             const auto started = juce::Time::getMillisecondCounterHiRes();
 
@@ -212,6 +228,8 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
 {
     const auto preferGpu = loadOptions.preferGpu;
     impl->cpuThreads = loadOptions.cpuThreads;
+    impl->disableMetacommands = loadOptions.disableMetacommands;
+    impl->graphOptimization = loadOptions.graphOptimization;
     impl->log = loadOptions.log;
     impl->note ("Runtime: " + runtimeLibrary.getFullPathName());
     impl->note ("Model: " + model.getFullPathName() + " (" + juce::File::descriptionOfSizeInBytes (model.getSize()) + ")");

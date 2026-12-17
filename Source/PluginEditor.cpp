@@ -71,7 +71,7 @@ QStemEditor::QStemEditor (QStemProcessor& p)
     // Preview volume: -60 dB (silent) to +6 dB, double-click resets to 0 dB.
     volumeSlider.setRange (TrackSession::minVolumeDb, TrackSession::maxVolumeDb, 0.5);
     volumeSlider.setSkewFactorFromMidPoint (-12.0);   // finer control around normal levels
-    volumeSlider.setDoubleClickReturnValue (true, 0.0);
+    volumeSlider.setDoubleClickReturnValue (true, TrackSession::startVolumeDb);
     volumeSlider.setValue (session.getPreviewVolumeDb(), juce::dontSendNotification);
     volumeSlider.setTitle ("Preview volume");
     volumeSlider.setTooltip ("Preview volume (double-click to reset to 0 dB)");

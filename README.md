@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 2, stem separation (v0.2.4, playback + GPU checks).**
+> **Current stage: Milestone 2, stem separation (v0.2.5, finding a correct GPU setting).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -45,7 +45,8 @@ colours. The card also shows the relative key, and the tuning if the track isn't
 **Preview.** **Play** plays the loaded track. In the standalone app it plays through your audio
 interface (Space bar plays/pauses). In Studio Pro it plays through the track Q Stem is on, replacing
 that track's audio while it plays. Click or drag on the waveform to jump. The **Volume** slider sets
-the preview level (double-click it to reset to 0 dB). It's remembered with your project.
+the preview level. Every newly loaded song starts at **−2 dB** (double-click the slider to go back
+to −2 dB). A saved Studio Pro project keeps the level it was saved with.
 
 **Damaged files.** A WAV/AIFF/FLAC that ends early (e.g. an interrupted download) loads up to where it ends,
 and a short unreadable stretch plays as silence instead of failing the whole track. The line under
@@ -73,8 +74,16 @@ where it runs:
   work). Needs a power supply that can handle the card at full load (for the RX 5600 XT,
   500–550 W).
 
-The first GPU run after opening Q Stem takes a few extra seconds while the model loads onto the
-card. If a GPU run has ever restarted the PC, Q Stem asks before switching back to either GPU mode.
+**GPU accuracy check.** Some graphics drivers run DirectML without errors but compute wrong numbers
+(Darel's RX 5600 XT with driver 32.0.21030 was off by ~40,000×, which showed up as odd waveforms
+and stems louder than the track). So the first GPU run each session checks one chunk against the
+CPU. If the result is wrong it tries other DirectML settings in turn (AMD's own driver kernels
+off, less graph optimisation) and uses the first that matches. The working setting is remembered
+for that card, driver and Q Stem version, and tried first next time. If none match, Q Stem uses
+the CPU and doesn't re-test until the driver or Q Stem is updated. The log shows every setting
+tried and its difference from the CPU.
+
+The first GPU run after opening Q Stem takes longer (model loading plus the check). If a GPU run has ever restarted the PC, Q Stem asks before switching back to either GPU mode.
 
 **Options** (next to Log):
 
@@ -114,16 +123,14 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.2.4
+## Test checklist for v0.2.5
 
-1. **Install** v0.2.4. The footer now says which audio output the app uses ("Output: …").
-2. **Play** a track in the **standalone app**. If there's no sound, the footer now says why in red
-   (and tries restarting the device once). If it says the device is in use, close Studio Pro and
-   press Play again.
-3. **GPU (gentle)** on a 4-minute track. The first GPU run of each session now checks the GPU's
-   results against the CPU on one chunk (a few extra seconds). Send the log: it shows the
-   difference, the power draw, and each stem's peak level.
-4. If the waveforms still look odd, send a **screenshot** of the Stems panel.
+1. **Install** v0.2.5. Load a song: the volume should read **−2.0 dB**.
+2. Pick **GPU (gentle)** and separate a ~4-minute track. The first run tries up to five DirectML
+   settings against the CPU (about 10 s each), so it takes a little longer.
+3. Send the **log**. It shows which settings gave correct results, which one was used, and the
+   time. If one works, the stems' waveforms should look like the CPU ones.
+4. Separate a second track: it should go straight to the remembered setting.
 
 If anything goes wrong, send a screenshot and the version line from the bottom-right corner.
 

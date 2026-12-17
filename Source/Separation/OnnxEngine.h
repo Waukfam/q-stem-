@@ -44,6 +44,12 @@ public:
         bool fallBackToCpu = true;
         /** CPU threads ONNX Runtime may use (0 = its default: all cores). */
         int cpuThreads = 0;
+        /** DirectML: don't use the driver's own optimised kernels
+            ("metacommands"); use DirectML's generic shaders instead. Slower,
+            but avoids driver bugs that return wrong numbers. */
+        bool disableMetacommands = false;
+        /** Graph optimisation: 0 none, 1 basic, 2 extended, 3 all (default). */
+        int graphOptimization = 3;
         /** Receives each step (for the diagnostic log). Called on the loading thread. */
         std::function<void (const juce::String&)> log;
     };
