@@ -437,13 +437,16 @@ void TrackSession::startSeparation()
 
         if (useGpu && ! (runEngine->isLoaded() && runEngine->isUsingGpu() && verified->load()))
         {
+            // DirectML's "graph fusion" (the whole model compiled into one GPU
+            // program) computes HTDemucs wrongly on every GPU, even Microsoft's
+            // software GPU, so it is always off. Verified in CI: fusion off
+            // matches the CPU (0.03%), fusion on is garbage. See
+            // docs/GPU-DIAGNOSIS.md.
             struct Setting { const char* id; bool noDriverKernels; int optimisation; const char* label; };
             static const Setting settings[] = {
                 { "A", false, 3, "driver kernels on, full optimisation (fastest)" },
                 { "B", true,  3, "driver kernels off, full optimisation" },
                 { "C", true,  1, "driver kernels off, basic optimisation" },
-                { "D", false, 1, "driver kernels on, basic optimisation" },
-                { "E", true,  0, "driver kernels off, no optimisation (slowest)" },
             };
 
             const auto fingerprint = primaryGpu() + " | Q Stem " + juce::String (JucePlugin_VersionString);
@@ -498,6 +501,7 @@ void TrackSession::startSeparation()
                     gpuOptions.fallBackToCpu = false;
                     gpuOptions.cpuThreads = runThreads;
                     gpuOptions.disableMetacommands = st->noDriverKernels;
+                    gpuOptions.disableGraphFusion = true;
                     gpuOptions.graphOptimization = st->optimisation;
                     gpuOptions.log = [] (const juce::String& line) { log ("    " + line); };
 

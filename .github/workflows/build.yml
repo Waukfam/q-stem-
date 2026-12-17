@@ -74,39 +74,6 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-      # ---- GPU diagnosis models (not shipped): a folded copy (constants
-      # pre-computed) and a debug copy whose intermediates are outputs.
-      - name: Reuse the diagnosis models if nothing changed
-        id: diag-cache
-        uses: actions/cache@v4
-        with:
-          path: diag
-          key: htdemucs-diag-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/model-requirements.txt', 'tools/fold_constants.py', 'tools/make_op_zoo.py', 'tools/rewrite_for_directml.py') }}
-
-      - name: Set up Python (diagnosis models)
-        if: steps.diag-cache.outputs.cache-hit != 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Make the folded model and the single-op test models
-        if: steps.diag-cache.outputs.cache-hit != 'true'
-        run: |
-          python -m pip install -r tools/model-requirements.txt
-          mkdir -p diag
-          python tools/fold_constants.py model/htdemucs.onnx diag/htdemucs_folded.onnx
-          python tools/make_op_zoo.py diag/htdemucs_folded.onnx diag/zoo
-          python tools/rewrite_for_directml.py model/htdemucs.onnx diag/htdemucs_rewritten.onnx
-          ls -la diag; du -sh diag/zoo
-
-      - name: Hand the diagnosis models to the Windows build
-        uses: actions/upload-artifact@v4
-        with:
-          name: htdemucs-diag
-          path: diag/
-          retention-days: 3
-          if-no-files-found: error
-
   windows:
     needs: model
     runs-on: windows-latest
@@ -264,32 +231,18 @@ jobs:
             The installer is large (the stem separation model and GPU runtime are included), so the download takes a moment.
             See the README for the full step-by-step test.
 
-      # ---- GPU diagnosis: DirectML on Microsoft's software GPU (WARP) vs the
-      # CPU, final outputs and a step-by-step scan. Informational only.
-      - name: Get the diagnosis models
-        if: always()
-        uses: actions/download-artifact@v4
-        with:
-          name: htdemucs-diag
-          path: diag
-
-      - name: GPU diagnosis (DirectML on the software GPU vs CPU)
+      # ---- GPU check: the real model on DirectML using Microsoft's software GPU
+      # (WARP), the same settings the app uses (graph fusion off), vs the CPU.
+      # Informational (about 6 minutes); see docs/GPU-DIAGNOSIS.md.
+      - name: GPU check (DirectML on the software GPU vs CPU)
         if: always()
         continue-on-error: true
-        timeout-minutes: 55
+        timeout-minutes: 30
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Recurse build -Filter QStemGpuDiag.exe | Select-Object -First 1
-          # Whole model on DirectML (WARP) vs CPU, in three variants:
-          #  1. graph fusion off (operations run one by one, like the op test that passed)
-          #  2. normalisation rewritten as plain arithmetic, fusion on
-          #  3. both
-          $rt = "$PWD\bundle\Runtime\onnxruntime.dll"
-          $orig = "$PWD\bundle\Models\htdemucs.onnx"
-          $rw = "$PWD\diag\htdemucs_rewritten.onnx"
-          & $exe.FullName --runtime $rt --model $orig --candidate warp --no-fusion 2>&1 | Tee-Object -FilePath gpu-diag.log
-          & $exe.FullName --runtime $rt --model $rw --label "rewritten model" --candidate warp 2>&1 | Tee-Object -FilePath gpu-diag.log -Append
-          & $exe.FullName --runtime $rt --model $rw --label "rewritten model" --candidate warp --no-fusion 2>&1 | Tee-Object -FilePath gpu-diag.log -Append
+          & $exe.FullName --runtime "$PWD\bundle\Runtime\onnxruntime.dll" `
+              --model "$PWD\bundle\Models\htdemucs.onnx" --candidate warp --no-fusion 2>&1 | Tee-Object -FilePath gpu-diag.log
           "## GPU diagnosis (WARP vs CPU)" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           Select-String -Path gpu-diag.log -Pattern '^DIAG:' | ForEach-Object { "- " + $_.Line } | Out-File -Append $env:GITHUB_STEP_SUMMARY
 
