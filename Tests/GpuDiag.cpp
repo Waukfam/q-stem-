@@ -114,6 +114,80 @@ int main (int argc, char** argv)
     const auto candidateKind = arg (args, "--candidate", "warp");
     const auto threshold = arg (args, "--threshold", "0.01").getDoubleValue();
 
+    // ---- Op zoo: every distinct single operation, CPU vs candidate.
+    if (const juce::File zoo (arg (args, "--zoo")); zoo.isDirectory() && runtime.existsAsFile())
+    {
+        const auto lines = juce::StringArray::fromLines (zoo.getChildFile ("list.txt").loadFileAsString());
+        say ("Op zoo: " + juce::String (lines.size()) + " single-op models, candidate " + candidateKind);
+        int tested = 0, wrong = 0, failed = 0;
+        juce::StringArray wrongOps;
+
+        for (const auto& line : lines)
+        {
+            const auto parts = juce::StringArray::fromTokens (line, "\t", {});
+            if (parts.size() < 3)
+                continue;
+            const auto file = zoo.getChildFile (parts[0]);
+
+            auto loadAny = [&] (OnnxEngine& e, const juce::String& kind)
+            {
+                OnnxEngine::Options o;
+                o.preferGpu = kind != "cpu";
+                o.fallBackToCpu = false;
+                o.useSoftwareGpu = kind == "warp";
+                o.anyModel = true;
+                o.graphOptimization = arg (args, "--opt", "3").getIntValue();
+                return e.load (runtime, file, o);
+            };
+
+            OnnxEngine reference, candidate;
+            std::vector<std::vector<float>> a, b;
+            juce::StringArray names;
+            auto r = loadAny (reference, "cpu");
+            if (r.wasOk()) r = reference.runWithTestInputs (1234, a, names);
+            if (r.failed())
+            {
+                say ("  skip " + parts[0] + ": CPU: " + r.getErrorMessage().substring (0, 160));
+                continue;
+            }
+            r = loadAny (candidate, candidateKind);
+            if (r.wasOk()) r = candidate.runWithTestInputs (1234, b, names);
+            ++tested;
+            if (r.failed())
+            {
+                ++failed;
+                say ("DIAG: op " + parts[1] + " (" + parts[2] + ") FAILED to run on " + candidateKind + ": "
+                     + r.getErrorMessage().substring (0, 200) + "  inputs " + parts[3]);
+                continue;
+            }
+
+            double worst = 0.0;
+            juce::String note;
+            for (size_t k = 0; k < a.size() && k < b.size(); ++k)
+            {
+                const auto d = compare (a[k], b[k]);
+                if (d.compared && d.relative > worst)
+                {
+                    worst = d.relative;
+                    note = d.note;
+                }
+            }
+            if (worst > threshold)
+            {
+                ++wrong;
+                wrongOps.addIfNotAlreadyThere (parts[1]);
+                say ("DIAG: op " + parts[1] + " WRONG on " + candidateKind + ": difference " + juce::String (worst, 6)
+                     + (note.isNotEmpty() ? " " + note : juce::String()) + "  node " + parts[2] + "  inputs " + parts[3]
+                     + "  file " + parts[0]);
+            }
+        }
+
+        say ("DIAG: op zoo summary: " + juce::String (tested) + " tested, " + juce::String (wrong) + " wrong, "
+             + juce::String (failed) + " failed to run" + (wrongOps.isEmpty() ? juce::String() : "; wrong ops: " + wrongOps.joinIntoString (", ")));
+        if (! model.existsAsFile())
+            return 0;
+    }
+
     if (! runtime.existsAsFile() || ! model.existsAsFile())
     {
         say ("usage: QStemGpuDiag --runtime <onnxruntime> --model <htdemucs.onnx> [--folded f] [--debug-model m --debug-list l] [--candidate warp|gpu|cpu]");

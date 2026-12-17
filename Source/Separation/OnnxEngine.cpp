@@ -340,6 +340,9 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
             return juce::Result::fail ("The separation model couldn't be loaded: " + cpuError);
     }
 
+    if (loadOptions.anyModel)
+        return juce::Result::ok();
+
     // Model description written by tools/export_htdemucs_onnx.py.
     try
     {
@@ -379,6 +382,79 @@ juce::String OnnxEngine::getGpuNote() const
 }
 
 //==============================================================================
+juce::Result OnnxEngine::runWithTestInputs (juce::uint32 seed, std::vector<std::vector<float>>& outputs,
+                                            juce::StringArray& outputNames)
+{
+    if (impl->session == nullptr)
+        return juce::Result::fail ("not loaded");
+
+    try
+    {
+        Ort::AllocatorWithDefaultOptions allocator;
+        auto memory = Ort::MemoryInfo::CreateCpu (OrtArenaAllocator, OrtMemTypeDefault);
+        auto& session = *impl->session;
+
+        std::vector<std::string> inNames, outNamesStore;
+        std::vector<std::vector<float>> inData;
+        std::vector<std::vector<int64_t>> inShapes;
+        std::vector<Ort::Value> inputs;
+
+        for (size_t i = 0; i < session.GetInputCount(); ++i)
+        {
+            inNames.push_back (session.GetInputNameAllocated (i, allocator).get());
+            const auto typeInfo = session.GetInputTypeInfo (i);   // keep alive while 'info' is used
+            const auto info = typeInfo.GetTensorTypeAndShapeInfo();
+            if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+                return juce::Result::fail ("input " + juce::String (inNames.back()) + " isn't float");
+            auto shape = info.GetShape();
+            size_t count = 1;
+            for (auto& d : shape)
+            {
+                if (d < 0) d = 1;
+                count *= (size_t) d;
+            }
+            juce::Random random ((juce::int64) seed + (juce::int64) i * 7919);
+            std::vector<float> data (count);
+            for (auto& x : data)
+                x = 0.5f + random.nextFloat();
+            inShapes.push_back (shape);
+            inData.push_back (std::move (data));
+        }
+        for (size_t i = 0; i < inNames.size(); ++i)
+            inputs.push_back (Ort::Value::CreateTensor<float> (memory, inData[i].data(), inData[i].size(),
+                                                              inShapes[i].data(), inShapes[i].size()));
+
+        for (size_t i = 0; i < session.GetOutputCount(); ++i)
+            outNamesStore.push_back (session.GetOutputNameAllocated (i, allocator).get());
+
+        std::vector<const char*> inPtrs, outPtrs;
+        for (auto& n : inNames)        inPtrs.push_back (n.c_str());
+        for (auto& n : outNamesStore)  outPtrs.push_back (n.c_str());
+
+        auto results = session.Run (Ort::RunOptions { nullptr }, inPtrs.data(), inputs.data(), inputs.size(),
+                                    outPtrs.data(), outPtrs.size());
+        outputs.clear();
+        outputNames.clear();
+        for (size_t i = 0; i < results.size(); ++i)
+        {
+            outputNames.add (juce::String (outNamesStore[i]));
+            const auto info = results[i].GetTensorTypeAndShapeInfo();
+            if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+            {
+                outputs.emplace_back();
+                continue;
+            }
+            const auto* data = results[i].GetTensorData<float>();
+            outputs.emplace_back (data, data + info.GetElementCount());
+        }
+        return juce::Result::ok();
+    }
+    catch (const Ort::Exception& e)
+    {
+        return juce::Result::fail (juce::String::fromUTF8 (e.what()));
+    }
+}
+
 juce::Result OnnxEngine::runNamed (const float* mix, const float* mag, const std::vector<std::string>& names,
                                    std::vector<std::vector<float>>& results)
 {

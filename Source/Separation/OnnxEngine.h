@@ -55,6 +55,8 @@ public:
         /** Diagnosis only (Windows): run DirectML on Microsoft's software GPU
             (WARP), so a machine without a graphics card can test DirectML. */
         bool useSoftwareGpu = false;
+        /** Diagnosis only: accept models without Q Stem's description. */
+        bool anyModel = false;
         /** Receives each step (for the diagnostic log). Called on the loading thread. */
         std::function<void (const juce::String&)> log;
     };
@@ -71,6 +73,12 @@ public:
         (graph outputs of a debug model). No CPU fallback. */
     juce::Result runNamed (const float* mix, const float* mag, const std::vector<std::string>& names,
                            std::vector<std::vector<float>>& results);
+
+    /** Diagnosis: runs whatever model is loaded with deterministic inputs
+        (floats uniform in [0.5, 1.5) from 'seed', same on every device) and
+        returns its float outputs in order (non-float outputs come back empty). */
+    juce::Result runWithTestInputs (juce::uint32 seed, std::vector<std::vector<float>>& outputs,
+                                    juce::StringArray& outputNames);
 
     /** The runtime's version, e.g. "1.24.4" (empty until loaded). */
     juce::String getRuntimeVersion() const;
