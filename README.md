@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 3, workspace (v0.3.0: export choices, BPM/key in stem names, one window).**
+> **Current stage: Milestone 3, workspace (v0.3.1: batch queue).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -123,22 +123,20 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.3.0
+## Test checklist for v0.3.1
 
-1. **One window:** with Q Stem open, click its icon again (Start menu, taskbar or desktop). The open
-   window should come to the front; no second copy starts.
-2. **Fine-tuned is the default:** Options (⚙): *Fine-tuned* is ticked.
-3. **BPM and key on stems:** separate a track. The files read like
-   `Track - Vocals - 124 BPM - 8A.wav` (the key follows Camelot/standard, as chosen in Q Stem).
-   Options → *Add BPM and key to stem file names* turns it off/on (renames the saved stems).
-4. **Export choices** (Options → *Stem files*):
-   - *Format*: WAV, AIFF, FLAC, MP3 320 kbps. Changing it re-saves the current stems.
-   - *Bit depth*: 16/24-bit, 32-bit float (WAV only).
-   - *If stems would clip*: keep 32-bit float WAV (default), or turn all stems down equally and
-     keep the chosen format.
-   - *Save stems to*: Desktop\Q Stem, next to the original track, or a folder you choose.
-5. Drag the stems into Studio Pro: they should line up with the original (MP3 may sit a few ms
-   off in hosts that ignore the LAME header; WAV/AIFF/FLAC are sample-exact).
+1. **Batch queue (standalone app):** drag several tracks, or a folder, onto Q Stem. They're
+   separated one after another with your current settings (quality, processor, format, folder).
+   The footer shows "Batch 2 of 5: <track>"; **Queue** lists every track and its status (click a
+   finished one to open its stems folder); **Stop batch** stops now.
+   - Dropping more tracks while it runs adds them to the end.
+   - Tracks whose stems are already in the output folder are skipped.
+   - Each original track gets its BPM + key tags (Queue → untick to turn off).
+   - A CSV report lands in Desktop\Q Stem (or your chosen folder): "Q Stem batch <date>.csv".
+   - Dropping a single track still just opens it, as before.
+2. **Loud tracks keep your format:** with FLAC or MP3 (or 16/24-bit WAV/AIFF) chosen and stems that
+   would clip, all four stems are turned down by the same amount (the status says how much) instead
+   of switching to 32-bit float WAV. Options → *If stems would clip* switches back.
 
 Why GPU stems were wrong before v0.2.6: see [docs/GPU-DIAGNOSIS.md](docs/GPU-DIAGNOSIS.md).
 

@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Engine/TrackSession.h"
+#include "Engine/SeparationQueue.h"
 #include <array>
 #include <atomic>
 
@@ -69,9 +70,12 @@ public:
 
     /** The loaded track, its analysis and preview playback. */
     TrackSession& getSession() noexcept     { return session; }
+    /** Batch separation of many tracks (used by the standalone app). */
+    SeparationQueue& getQueue() noexcept    { return queue; }
 
 private:
     TrackSession session;
+    SeparationQueue queue { session };
 
     std::array<std::atomic<float>, maxMeterChannels> peakLevels {};
     std::atomic<juce::uint32> callbackCount { 0 };

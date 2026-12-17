@@ -49,7 +49,7 @@ namespace
 
 //==============================================================================
 QStemEditor::QStemEditor (QStemProcessor& p)
-    : AudioProcessorEditor (&p), processor (p), session (p.getSession())
+    : AudioProcessorEditor (&p), processor (p), session (p.getSession()), queue (p.getQueue())
 {
     setLookAndFeel (&lookAndFeel);
     setTitle ("Q Stem");
@@ -87,6 +87,14 @@ QStemEditor::QStemEditor (QStemProcessor& p)
     addAndMakeVisible (volumeSlider);
 
     cancelBatchButton.onClick = [this] { session.getBatchCompare().cancel(); };
+
+    stopQueueButton.setTooltip ("Stop the batch now (cancels the track being separated; the rest stay in the list)");
+    stopQueueButton.onClick = [this] { queue.stop(); };
+    addChildComponent (stopQueueButton);
+    queueListButton.setTooltip ("The batch: every track and how it went, plus the report");
+    queueListButton.onClick = [this] { showQueueList(); };
+    addChildComponent (queueListButton);
+    queue.addChangeListener (this);
     addChildComponent (cancelBatchButton);
 
     openReportButton.setTooltip ("Open the comparison report (CSV, opens in Excel or Sheets)");
@@ -131,6 +139,7 @@ QStemEditor::~QStemEditor()
     stopTimer();
     session.removeChangeListener (this);
     session.getBatchCompare().removeChangeListener (this);
+    queue.removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
 
@@ -164,7 +173,15 @@ void QStemEditor::refreshFromSession()
     const auto& batch = session.getBatchCompare().getProgress();
     cancelBatchButton.setVisible (batch.running);
     openReportButton.setVisible (! batch.running && batch.reportFile.existsAsFile());
-    compareButton.setEnabled (! batch.running);
+
+    const auto queueRunning = queue.isRunning();
+    if (queueWasRunning && ! queueRunning)
+        showTransientStatus (queue.summary() + juce::String::fromUTF8 ("  \xc2\xb7  report: ") + queue.getReportFile().getFileName());
+    queueWasRunning = queueRunning;
+    stopQueueButton.setVisible (queueRunning);
+    queueListButton.setVisible (! queue.getItems().empty());
+    compareButton.setEnabled (! batch.running && ! queueRunning);
+    openButton.setEnabled (! queueRunning);
 
     resized();   // footer buttons may have appeared or gone
     repaint();
@@ -354,17 +371,84 @@ void QStemEditor::filesDropped (const juce::StringArray& files, int, int)
 {
     dragHighlight = false;
 
+    juce::Array<juce::File> dropped;
+    int tracks = 0;
     for (const auto& path : files)
     {
         const juce::File file (path);
-        if (AudioFileLoader::isSupportedFile (file))
+        if (file.isDirectory())
+            tracks += 2;   // a folder always means a batch
+        else if (AudioFileLoader::isSupportedFile (file))
+            ++tracks;
+        dropped.add (file);
+    }
+
+    // Standalone: several tracks, a folder, or anything while a batch runs
+    // goes into the batch queue. Otherwise (and always in the plugin) the
+    // first track is opened, as before.
+    if (isStandalone() && (tracks > 1 || queue.isRunning()))
+    {
+        const auto added = queue.add (dropped);
+        showTransientStatus (added > 0 ? "Added " + juce::String (added) + (added == 1 ? " track" : " tracks") + " to the batch"
+                                       : juce::String ("No new audio files to add (already in the batch?)"));
+    }
+    else if (! queue.isRunning())
+    {
+        for (const auto& file : dropped)
         {
-            session.loadFile (file);
-            break;   // one track at a time
+            if (AudioFileLoader::isSupportedFile (file))
+            {
+                session.loadFile (file);
+                break;   // one track at a time
+            }
         }
     }
 
     repaint();
+}
+
+void QStemEditor::showQueueList()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader (queue.summary());
+    const auto& items = queue.getItems();
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        const auto& item = items[i];
+        auto status = SeparationQueue::statusName (item.status);
+        if (item.status == SeparationQueue::Status::done && item.seconds > 0.0)
+            status << ", " << juce::String (item.seconds, 0) << " s";
+        if (item.status == SeparationQueue::Status::failed && item.note.isNotEmpty())
+            status << ": " << item.note.substring (0, 80);
+        juce::String label;
+        label << (int) (i + 1) << ". " << item.file.getFileNameWithoutExtension() << "  -  " << status;
+        menu.addItem ((int) i + 1, label, item.stemsFolder.isDirectory(), (int) i == queue.getCurrentIndex() && queue.isRunning());
+    }
+    menu.addSeparator();
+    menu.addItem (10000, "Open the batch report (CSV)", queue.getReportFile().existsAsFile());
+    menu.addItem (10001, "Tag the original tracks with BPM + key", true, SeparationQueue::getTagOriginals());
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&queueListButton),
+                        [safe = juce::Component::SafePointer<QStemEditor> (this)] (int id)
+    {
+        if (safe == nullptr || id == 0)
+            return;
+        auto& q = safe->queue;
+        if (id == 10000)
+        {
+            const auto report = q.getReportFile();
+            if (report.existsAsFile() && ! report.startAsProcess())
+                report.revealToUser();
+        }
+        else if (id == 10001)
+        {
+            SeparationQueue::setTagOriginals (! SeparationQueue::getTagOriginals());
+        }
+        else if (juce::isPositiveAndBelow (id - 1, (int) q.getItems().size()))
+        {
+            q.getItems()[(size_t) id - 1].stemsFolder.startAsProcess();   // open that track's stems folder
+        }
+    });
 }
 
 //==============================================================================
@@ -452,6 +536,9 @@ juce::String QStemEditor::statusText() const
 
     if (transientStatus.isNotEmpty())
         return transientStatus;
+
+    if (queue.isRunning())
+        return queue.summary();
 
     const auto& batch = session.getBatchCompare().getProgress();
 
@@ -600,6 +687,8 @@ void QStemEditor::paint (juce::Graphics& g)
 
         if (cancelBatchButton.isVisible())  area.removeFromRight (cancelBatchButton.getWidth() + 10);
         if (openReportButton.isVisible())   area.removeFromRight (openReportButton.getWidth() + 10);
+        if (stopQueueButton.isVisible())    area.removeFromRight (stopQueueButton.getWidth() + 10);
+        if (queueListButton.isVisible())    area.removeFromRight (queueListButton.getWidth() + 10);
 
         g.setFont (font (13.5f));
         g.setColour (audioProblem.isNotEmpty() || session.getState().stage == Stage::failed
@@ -641,6 +730,12 @@ void QStemEditor::resized()
         if (cancelBatchButton.isVisible())
             buttons.removeFromRight (10);
         openReportButton.setBounds (buttons.removeFromRight (110));
+        if (openReportButton.isVisible())
+            buttons.removeFromRight (10);
+        stopQueueButton.setBounds (buttons.removeFromRight (100));
+        if (stopQueueButton.isVisible())
+            buttons.removeFromRight (10);
+        queueListButton.setBounds (buttons.removeFromRight (80));
     }
 
     area.reduce (padding, padding);
