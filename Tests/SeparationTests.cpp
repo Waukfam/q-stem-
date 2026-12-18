@@ -1079,3 +1079,137 @@ public:
 };
 
 static PlaybackChainTests playbackChainTests;
+
+//==============================================================================
+// "Send to clip" (ARA): what a clip plays, and how it's kept in the song.
+#include "ARA/ClipStems.h"
+
+class ClipStemsTests final : public juce::UnitTest
+{
+public:
+    ClipStemsTests() : juce::UnitTest ("Send stems to a clip", "Q Stem") {}
+
+    void runTest() override
+    {
+        auto stems = std::make_shared<ClipStems::Stems>();
+        for (int s = 0; s < 4; ++s)
+        {
+            juce::AudioBuffer<float> b (2, 1000);
+            for (int i = 0; i < 1000; ++i)
+            {
+                b.setSample (0, i, 0.1f * (float) (s + 1));    // stem s: 0.1, 0.2, 0.3, 0.4 (left)
+                b.setSample (1, i, -0.1f * (float) (s + 1));   // and negative (right)
+            }
+            stems->push_back (std::move (b));
+        }
+
+        ClipStems clip;
+        clip.stems = stems;
+        clip.start = 500;             // stems begin 500 samples into the clip
+        clip.sampleRate = 44100.0;
+        clip.gains = { 0.0f, 0.0f, 0.0f, 1.0f };   // "vocals only"
+
+        beginTest ("Renders the chosen stems where they are, leaves the rest alone");
+        {
+            juce::AudioBuffer<float> out (2, 256);
+            out.clear();
+            // clip samples 400..655: the first 100 are before the stems
+            const auto part = clip.render (400, 256, out, 0);
+            expectEquals ((int) part.getStart(), 500);
+            expectEquals ((int) part.getLength(), 156);
+            expectEquals (out.getSample (0, 99), 0.0f, "before the stems: untouched");
+            expectWithinAbsoluteError (out.getSample (0, 100), 0.4f, 1.0e-6f);
+            expectWithinAbsoluteError (out.getSample (1, 255), -0.4f, 1.0e-6f);
+        }
+
+        beginTest ("No vocals = the other three summed; mono output sums the sides");
+        {
+            clip.gains = { 1.0f, 1.0f, 1.0f, 0.0f };
+            juce::AudioBuffer<float> out (2, 10);
+            out.clear();
+            expectEquals ((int) clip.render (600, 10, out, 0).getLength(), 10);
+            expectWithinAbsoluteError (out.getSample (0, 5), 0.6f, 1.0e-6f);
+            juce::AudioBuffer<float> mono (1, 10);
+            mono.clear();
+            clip.render (600, 10, mono, 0);
+            expectWithinAbsoluteError (mono.getSample (0, 5), 0.0f, 1.0e-6f);   // +0.6 and -0.6 halved
+            juce::AudioBuffer<float> after (2, 10);
+            after.clear();
+            expect (clip.render (1600, 10, after, 0).isEmpty(), "past the end: nothing");
+        }
+
+        beginTest ("Store: find / replace / remove");
+        ClipStemsStore store;
+        {
+            store.set ("clip-A", std::make_shared<ClipStems> (clip));
+            expect (store.find ("clip-A") != nullptr);
+            expect (store.find ("clip-B") == nullptr);
+            store.remove ("clip-A");
+            expect (store.find ("clip-A") == nullptr);
+        }
+
+        beginTest ("Song archive: written, read back, stems reloaded from files (and turned back up)");
+        {
+            juce::TemporaryFile folderTemp;
+            const auto folder = folderTemp.getFile();
+            folder.createDirectory();
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            juce::WavAudioFormat wav;
+            ClipStems saved = clip;
+            saved.loweredDb = 6.0;   // the files were saved 6 dB down
+            for (int s = 0; s < 4; ++s)
+            {
+                const auto file = folder.getChildFile ("Stem " + juce::String (s) + ".wav");
+                juce::AudioBuffer<float> quieter;
+                quieter.makeCopyOf ((*stems)[(size_t) s]);
+                quieter.applyGain (juce::Decibels::decibelsToGain (-6.0f));
+                std::unique_ptr<juce::OutputStream> os (new juce::FileOutputStream (file));
+                auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (44100.0).withNumChannels (2)
+                                                      .withBitsPerSample (32)
+                                                      .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+                w->writeFromAudioSampleBuffer (quieter, 0, quieter.getNumSamples());
+                saved.files.add (file.getFullPathName());
+            }
+            saved.label = "No vocals";
+            store.set ("clip-A", std::make_shared<ClipStems> (saved));
+            store.set ("clip-B", std::make_shared<ClipStems> (clip));
+
+            juce::MemoryOutputStream archive;
+            const std::vector<std::string> only { "clip-A" };
+            store.write (archive, &only);
+
+            juce::MemoryInputStream in (archive.getData(), archive.getDataSize(), false);
+            std::vector<ClipStemsStore::Archived> entries;
+            expect (ClipStemsStore::read (in, entries));
+            expectEquals ((int) entries.size(), 1, "only the clips asked for");
+            expectEquals (juce::String (entries[0].modificationID), juce::String ("clip-A"));
+            expectEquals (entries[0].label, juce::String ("No vocals"));
+            expectEquals ((int) entries[0].start, 500);
+            expectEquals (entries[0].files.size(), 4);
+
+            ClipStems restored;
+            const auto loaded = ClipStemsStore::load (entries[0], restored);
+            expect (loaded.wasOk(), loaded.getErrorMessage());
+            juce::AudioBuffer<float> out (2, 10);
+            out.clear();
+            restored.render (600, 10, out, 0);
+            expectWithinAbsoluteError (out.getSample (0, 3), 0.6f, 1.0e-5f, "same level as before saving");
+
+            // Missing file / MP3: refused (the clip then plays its original).
+            auto broken = entries[0];
+            broken.files.set (2, folder.getChildFile ("gone.wav").getFullPathName());
+            ClipStems none;
+            expect (ClipStemsStore::load (broken, none).failed());
+            broken.files.set (2, folder.getChildFile ("stem.mp3").getFullPathName());
+            expect (ClipStemsStore::load (broken, none).failed());
+
+            // Empty archive (v0.4.0 songs) reads as "nothing".
+            juce::MemoryInputStream empty (nullptr, 0, false);
+            expect (ClipStemsStore::read (empty, entries) && entries.empty());
+            folder.deleteRecursively();
+        }
+    }
+};
+
+static ClipStemsTests clipStemsTests;

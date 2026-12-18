@@ -79,6 +79,8 @@ public:
         juce::File   folder;
         bool         savedAsFloat = false;
         juce::String format;                     // "24-bit WAV, TPDF dither"
+        double loweredDb = 0.0;                  // the files were turned down this much (to avoid clipping)
+        bool   mp3 = false;                      // files are MP3 (not sample-exact)
         std::vector<std::shared_ptr<const Overview>> overviews;
 
         bool isRunning() const noexcept
@@ -147,6 +149,9 @@ public:
     /** Preview: mute / solo individual stems (only after separation). */
     void setStemMuted (int index, bool);
     void setStemSoloed (int index, bool);
+    /** The separated stems in memory (null before a separation), in the order of getSeparation().names. */
+    std::shared_ptr<const PreviewSource::StemAudio> getStemAudio() const noexcept   { return stemAudio; }
+
     bool isStemMuted (int index) const noexcept;
     bool isStemSoloed (int index) const noexcept;
 

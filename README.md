@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 4, Q Stem on a clip in Studio One (v0.4.1: resizable editor).**
+> **Current stage: Milestone 4, Q Stem on a clip in Studio One (v0.4.2: send stems to the clip, resizable editor).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -123,10 +123,22 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
+## Test checklist for v0.4.2
+
+1. **Send stems to the clip (Studio One, Q Stem on a clip):** separate the clip, then use the new
+   **Clip plays: Original** button in the Stems header and pick what the clip on the timeline plays:
+   *Vocals only*, *No vocals*, *Drums / Bass / Other only*, or *What you hear now* (your mute / solo /
+   volumes). Press play in Studio One: the clip plays that. **Original audio** undoes it.
+   - It's saved with the song: close and reopen the song, and the clip still plays your choice
+     (rebuilt from the stem files, so don't delete or move them; MP3 stems can't do this).
+   - Studio One still draws the clip's original waveform; only the sound changes. To make it a real
+     audio file, use Studio One's render for Event FX (or drag the stem out as before).
+2. Resizable editor: see v0.4.1 below.
+
 ## Test checklist for v0.4.1
 
 1. **Resizable editor (Studio One's edit panel, any DAW, the app):** Q Stem now shrinks down to
-   820 × 420. Below about 800 px tall it switches to a compact layout: the BPM / key / tags cards fold
+   900 × 420. Below about 800 px tall it switches to a compact layout: the BPM / key / tags cards fold
    away and BPM + key show on the track line (e.g. "124 BPM · Am (8A)"); the stems keep their room
    first, the waveform takes the rest. Drag it taller again and the full layout comes back.
 2. **Opening Q Stem on a clip in Studio One 6:** drag **Q Stem** from Browser → Effects (the *Event

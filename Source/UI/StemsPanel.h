@@ -79,6 +79,17 @@ private:
     juce::TextButton folderButton   { "Folder" };
     juce::TextButton logButton      { "Log" };
     juce::TextButton optionsButton  { "Options" };
+    juce::TextButton clipButton     { "Clip plays: Original" };   // on a DAW clip (ARA) only
+
+public:
+    /** What the clip on the DAW timeline can play (see QStemEditor::sendToClip). */
+    enum class ClipChoice { original, vocals, drums, bass, other, instrumental, currentMix };
+    /** Set by the editor when Q Stem is on a clip; shows the "Clip plays" button. */
+    std::function<void (ClipChoice)> onClipChoice;
+    void setClipLabel (const juce::String& whatTheClipPlays);
+
+private:
+    void showClipMenu();
     juce::ComboBox processorBox;
     juce::String crashNotice;   // shown after a GPU run restarted the PC
     DragHandle dragAll { "Drag all", "Drag all four stems into Studio Pro (one track each) or into a folder" };

@@ -14,7 +14,7 @@ namespace
     constexpr int defaultWidth  = 1040;
     constexpr int defaultHeight = 900;
     constexpr int stemsHeight   = 250;
-    constexpr int minEditorWidth = 820, minEditorHeight = 420;
+    constexpr int minEditorWidth = 900, minEditorHeight = 420;
     constexpr int compactStemsMin = 176;   // 4 lanes stay usable
     constexpr int trackMinHeight = 150;    // name line, a strip of waveform, transport
     constexpr int padding       = 20;
@@ -72,6 +72,7 @@ QStemEditor::QStemEditor (QStemProcessor& p)
        #if JucePlugin_Enable_ARA
         if (auto* view = getARAEditorView())
             view->addListener (this);
+        stemsPanel.onClipChoice = [this] (StemsPanel::ClipChoice choice) { sendToClip (choice); };
        #endif
         if (session.getState().stage == TrackSession::Stage::empty)
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<QStemEditor> (this)]
@@ -236,6 +237,125 @@ void QStemEditor::onNewSelection (const juce::ARAViewSelection& selection)
 }
 #endif
 
+QStemARA::DocumentController* QStemEditor::documentController() const
+{
+    if (auto* view = getARAEditorView())
+        return QStemARA::DocumentController::of (view->getDocumentController());
+    if (auto* renderer = processor.getPlaybackRenderer())
+        return QStemARA::DocumentController::of (renderer->getDocumentController());
+    return nullptr;
+}
+
+juce::ARAAudioModification* QStemEditor::findLoadedModification() const
+{
+    auto* dc = documentController();
+    if (dc == nullptr || loadedModificationID.empty())
+        return nullptr;
+    for (auto* source : dc->getDocument()->getAudioSources())
+        for (auto* modification : source->getAudioModifications())
+            if (modification->getPersistentID() == loadedModificationID)
+                return modification;
+    return nullptr;
+}
+
+void QStemEditor::refreshClipLabel()
+{
+    auto* dc = documentController();
+    juce::String label ("Original");
+    if (dc != nullptr && ! loadedModificationID.empty())
+    {
+        if (auto current = dc->getClipStems().get (loadedModificationID))
+        {
+            label = current->label;
+
+            // Stems re-saved (new format / names): the song must point at the new files.
+            const auto& sep = session.getSeparation();
+            juce::StringArray files;
+            for (const auto& f : sep.files)
+                files.add (f.getFullPathName());
+            if (session.getState().isClip && sep.hasStems() && session.getStemAudio() == current->stems && files != current->files)
+            {
+                auto updated = std::make_shared<ClipStems> (*current);
+                updated->files = files;
+                updated->loweredDb = sep.loweredDb;
+                dc->getClipStems().set (loadedModificationID, updated);
+            }
+        }
+    }
+    stemsPanel.setClipLabel (label);
+}
+
+void QStemEditor::sendToClip (StemsPanel::ClipChoice choice)
+{
+    auto* dc = documentController();
+    auto* modification = findLoadedModification();
+    const auto& sep = session.getSeparation();
+    auto stems = session.getStemAudio();
+    if (dc == nullptr || modification == nullptr || ! session.getState().isClip)
+    {
+        showTransientStatus ("That clip isn't in the song any more: load a clip again.");
+        return;
+    }
+
+    using Choice = StemsPanel::ClipChoice;
+    if (choice == Choice::original)
+    {
+        dc->setClipStems (modification, nullptr);
+        refreshClipLabel();
+        showTransientStatus ("The clip plays its original audio again.");
+        return;
+    }
+    if (stems == nullptr || stems->empty() || ! sep.hasStems())
+    {
+        showTransientStatus ("Separate the clip first.");
+        return;
+    }
+
+    // One gain per stem, by name (drums, bass, other, vocals).
+    auto clip = std::make_shared<ClipStems>();
+    clip->stems = stems;
+    clip->start = loadedClipStart;
+    clip->sampleRate = loadedClipSampleRate;
+    clip->loweredDb = sep.loweredDb;
+    for (const auto& f : sep.files)
+        clip->files.add (f.getFullPathName());
+
+    for (int i = 0; i < sep.names.size(); ++i)
+    {
+        const auto name = sep.names[i].toLowerCase();
+        float gain = 0.0f;
+        switch (choice)
+        {
+            case Choice::vocals:       gain = name == "vocals" ? 1.0f : 0.0f; break;
+            case Choice::drums:        gain = name == "drums"  ? 1.0f : 0.0f; break;
+            case Choice::bass:         gain = name == "bass"   ? 1.0f : 0.0f; break;
+            case Choice::other:        gain = name == "other"  ? 1.0f : 0.0f; break;
+            case Choice::instrumental: gain = name == "vocals" ? 0.0f : 1.0f; break;
+            case Choice::currentMix:
+            {
+                bool anySolo = false;
+                for (int k = 0; k < sep.names.size(); ++k)
+                    anySolo = anySolo || session.isStemSoloed (k);
+                const auto audible = anySolo ? session.isStemSoloed (i) : ! session.isStemMuted (i);
+                const auto db = session.getStemGainDb (i);
+                gain = audible && db > TrackSession::minStemDb ? juce::Decibels::decibelsToGain ((float) db) : 0.0f;
+                break;
+            }
+            case Choice::original: break;
+        }
+        clip->gains.push_back (gain);
+    }
+
+    clip->label = choice == Choice::vocals ? "Vocals" : choice == Choice::drums ? "Drums" : choice == Choice::bass ? "Bass"
+                : choice == Choice::other ? "Other" : choice == Choice::instrumental ? "No vocals" : "Your mix";
+
+    dc->setClipStems (modification, clip);
+    refreshClipLabel();
+    showTransientStatus (sep.mp3 ? "The clip now plays: " + clip->label + ". Stems are MP3, so when the song is reopened the clip "
+                                   "goes back to its original (save stems as WAV/AIFF/FLAC to keep this)."
+                                 : "The clip now plays: " + clip->label + " (saved with the song). Choose Original to undo.");
+}
+
 void QStemEditor::loadClipFromDaw()
 {
    #if JucePlugin_Enable_ARA
@@ -289,6 +409,9 @@ void QStemEditor::loadClipFromDaw()
             delete r;
     });
     loadedClipKey = juce::String::toHexString ((juce::pointer_sized_int) region);
+    loadedModificationID = region->getAudioModification()->getPersistentID();
+    loadedClipStart = start;
+    loadedClipSampleRate = sampleRate;
 
     session.loadClip (name, [reader, start, end, sampleRate, channels] (AudioFileLoader::LoadedAudio& out,
                                                                         const std::function<bool()>& shouldAbort)
@@ -329,6 +452,10 @@ bool QStemEditor::isStandalone() const
 void QStemEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     refreshFromSession();
+   #if JucePlugin_Enable_ARA
+    if (onClip())
+        refreshClipLabel();
+   #endif
 }
 
 void QStemEditor::refreshFromSession()

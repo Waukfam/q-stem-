@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.4.1 LANGUAGES C CXX)
+project(QStem VERSION 0.4.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -227,6 +227,7 @@ target_sources(QStem
         Source/Engine/TrackSession.cpp
         Source/Engine/SeparationQueue.cpp
         Source/ARA/QStemARA.cpp
+        Source/ARA/ClipStems.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
         Source/UI/QStemLookAndFeel.cpp
@@ -282,7 +283,8 @@ if(QSTEM_BUILD_TESTS)
             Tests/AnalysisTests.cpp
             Tests/FileTests.cpp
             Tests/KeyTemplateParity.cpp
-            Tests/SeparationTests.cpp)
+            Tests/SeparationTests.cpp
+            Source/ARA/ClipStems.cpp)
 
     target_include_directories(QStemTests PRIVATE Source Tests)
     target_include_directories(QStemTests SYSTEM PRIVATE ${QSTEM_TAGLIB_INCLUDE_DIRS} "${QSTEM_ORT_INCLUDE_DIR}" ${QSTEM_ADLX_INCLUDE_DIRS} ${QSTEM_LAME_INCLUDE_DIR})
