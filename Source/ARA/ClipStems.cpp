@@ -47,6 +47,7 @@ void ClipStemsStore::set (const std::string& id, std::shared_ptr<const ClipStems
         old = slot;
         slot = std::move (stems);
     }
+    failures.erase (id);
     // Keep the old one alive a while: an audio callback may still hold a copy,
     // and the last release (big buffers) must not happen on the audio thread.
     retired.push_back (std::move (old));
@@ -84,6 +85,28 @@ std::shared_ptr<const ClipStems> ClipStemsStore::get (const std::string& id) con
     const juce::SpinLock::ScopedLockType sl (lock);
     const auto it = entries.find (id);
     return it != entries.end() ? it->second : nullptr;
+}
+
+void ClipStemsStore::noteRestoreFailure (const std::string& id, const juce::String& label, const juce::String& reason)
+{
+    failures[id] = "\"" + label + "\" couldn't be restored: " + reason;
+}
+
+juce::String ClipStemsStore::restoreFailure (const std::string& id) const
+{
+    const auto it = failures.find (id);
+    return it != failures.end() ? it->second : juce::String();
+}
+
+juce::StringArray ClipStemsStore::describe() const
+{
+    juce::StringArray lines;
+    const juce::SpinLock::ScopedLockType sl (lock);
+    for (const auto& [id, c] : entries)
+        if (c != nullptr)
+            lines.add (juce::String::fromUTF8 (id.c_str()) + ": " + c->label + " (" + juce::String (c->files.size()) + " files"
+                       + (c->files.isEmpty() ? juce::String() : ", " + juce::File (c->files[0]).getParentDirectory().getFullPathName()) + ")");
+    return lines;
 }
 
 //==============================================================================

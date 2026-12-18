@@ -149,6 +149,12 @@ public:
     /** Preview: mute / solo individual stems (only after separation). */
     void setStemMuted (int index, bool);
     void setStemSoloed (int index, bool);
+    /** Shows stems that already exist (a DAW clip's stems restored from the song)
+        as if just separated: lanes, waveforms, preview, drag. 'gains' (linear,
+        0 = muted) set the stem mutes / volumes. Needs the track loaded. */
+    void adoptStems (std::shared_ptr<const PreviewSource::StemAudio>, const juce::StringArray& names,
+                     const juce::Array<juce::File>& files, double loweredDb, const std::vector<float>& gains);
+
     /** The separated stems in memory (null before a separation), in the order of getSeparation().names. */
     std::shared_ptr<const PreviewSource::StemAudio> getStemAudio() const noexcept   { return stemAudio; }
 

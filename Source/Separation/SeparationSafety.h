@@ -100,6 +100,11 @@ namespace SeparationSafety
     /** Appends one line with a timestamp and flushes it to disk. Thread-safe. */
     void log (const juce::String& line);
 
+    /** Q Stem on DAW clips (ARA): what was sent to clips, saved in songs and
+        restored, in Logs\clips.log (kept to the last ~200 KB). */
+    void clipLog (const juce::String& line);
+    juce::File clipLogFile();
+
     /** "AMD Radeon RX 5600 XT, driver 32.0.21030.2001": the first real
         graphics card (empty if none / not Windows). */
     juce::String primaryGpu();

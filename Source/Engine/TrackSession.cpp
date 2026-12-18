@@ -155,7 +155,8 @@ juce::String TrackSession::stemNameSuffix() const
 
 struct TrackSession::Separated
 {
-    std::shared_ptr<PreviewSource::StemAudio> audio;
+    std::shared_ptr<const PreviewSource::StemAudio> audio;
+    std::vector<float> adoptedGains;   // adoptStems(): mutes / volumes to apply
     juce::StringArray names;
     StemExporter::Result saved;
     juce::File folder;
@@ -1011,15 +1012,67 @@ void TrackSession::applySeparation (int thisGeneration, std::shared_ptr<Separate
     stemMuted.fill (false);
     stemSoloed.fill (false);
     stemGainDb.fill (0.0);
+    for (size_t i = 0; i < result->adoptedGains.size() && i < (size_t) PreviewSource::maxStems; ++i)
+    {
+        const auto g = result->adoptedGains[i];
+        stemMuted[i] = g <= 0.0f;
+        stemGainDb[i] = g > 0.0f ? juce::jlimit (minStemDb, maxStemDb, (double) juce::Decibels::gainToDecibels (g)) : 0.0;
+    }
     if (memorySource != nullptr)
         memorySource->setStems (stemAudio);
     updatePreviewMix();
 
     writeTagsToStems();   // if analysis finished first
-    SeparationSafety::clearCrashNotice();   // a clean run since the warning
-    if (result->device.startsWith ("GPU"))
-        SeparationSafety::noteGpuRunCompleted();
+    if (result->adoptedGains.empty())   // a real separation (not stems restored from a song)
+    {
+        SeparationSafety::clearCrashNotice();   // a clean run since the warning
+        if (result->device.startsWith ("GPU"))
+            SeparationSafety::noteGpuRunCompleted();
+    }
     sendChangeMessage();
+}
+
+void TrackSession::adoptStems (std::shared_ptr<const PreviewSource::StemAudio> stems, const juce::StringArray& names,
+                               const juce::Array<juce::File>& files, double loweredDb, const std::vector<float>& gains)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    if (audio == nullptr || stems == nullptr || stems->empty() || separation.isRunning())
+        return;
+
+    const auto thisGeneration = ++separationCounter;
+    separationGeneration = thisGeneration;
+    separation = {};
+    separation.stage = Separation::Stage::saving;   // "busy" until the waveforms are drawn
+    sendChangeMessage();
+
+    const auto sampleRate = state.sampleRate;
+    juce::WeakReference<TrackSession> weakThis (this);
+    separationPool.addJob ([weakThis, thisGeneration, stems, names, files, loweredDb, gains, sampleRate]
+    {
+        auto result = std::make_shared<Separated>();
+        result->audio = stems;
+        result->names = names;
+        result->saved.files = files;
+        result->saved.loweredDb = loweredDb;
+        result->saved.bits = 32;
+        result->saved.format = files.isEmpty() || ! files[0].hasFileExtension (".mp3") ? StemExporter::Format::wav
+                                                                                       : StemExporter::Format::mp3;
+        result->folder = files.isEmpty() ? juce::File() : files[0].getParentDirectory();
+        result->device = "restored from the song";
+        result->adoptedGains = gains;
+        for (const auto& stem : *stems)
+            result->overviews.push_back (makeOverview (stem, sampleRate));
+
+        juce::MessageManager::callAsync ([weakThis, thisGeneration, result]
+        {
+            if (auto* self = weakThis.get())
+            {
+                self->applySeparation (thisGeneration, result);
+                if (thisGeneration == self->separationGeneration)
+                    self->separation.format = "stems already saved";
+            }
+        });
+    });
 }
 
 void TrackSession::applySeparationFailure (int thisGeneration, juce::String error, bool cancelled)
