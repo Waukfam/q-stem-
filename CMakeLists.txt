@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.3.2 LANGUAGES C CXX)
+project(QStem VERSION 0.3.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -122,7 +122,8 @@ set(QSTEM_ANALYSIS_SOURCES
     Source/Analysis/MusicalKey.cpp
     Source/Analysis/TempoDetector.cpp
     Source/Analysis/KeyDetector.cpp
-    Source/Analysis/TrackAnalyzer.cpp)
+    Source/Analysis/TrackAnalyzer.cpp
+    Source/Analysis/Spectrogram.cpp)
 
 # Stem separation (Demucs via ONNX Runtime), shared by the plugin and the tests.
 set(QSTEM_SEPARATION_SOURCES

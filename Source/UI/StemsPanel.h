@@ -26,6 +26,8 @@ public:
     void refresh();
     /** Feeds the stem meters (call ~30 times a second). */
     void updateMeters();
+    /** Waveform or spectrogram in every lane. */
+    void setViewMode (WaveformView::Mode);
     void setPlayheadSeconds (double seconds);
 
     void paint (juce::Graphics&) override;

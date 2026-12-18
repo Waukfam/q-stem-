@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 3, workspace (v0.3.2: stem volume + meters).**
+> **Current stage: Milestone 3, workspace (v0.3.3: spectrogram view).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -123,15 +123,15 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.3.2
+## Test checklist for v0.3.3
 
-1. **Stem volume:** after a separation, each stem lane has a fader (-inf to +6 dB) with a dB readout.
-   Drag it while playing: only that stem gets louder/quieter. Double-click a fader: back to 0 dB.
-   It's **preview only**: the saved stem files (and drag-to-DAW) are unchanged.
-2. **Stem meters:** each lane has a small level meter that moves with that stem (at its volume),
-   also while the original track is playing.
-3. A new track starts with every fader at 0 dB.
-4. **Batch report:** skipped tracks now show their BPM and key (from the original's tags).
+1. **Spectrogram view:** open a track. Top right of the track panel: **Waveform | Spectrogram**.
+   Spectrogram shows the track like RX: time across, frequency up (log, 20 Hz to 20 kHz, labels on
+   the left), level as colour (dark = quiet, purple, red, orange, yellow, white = loud).
+2. The **stem lanes** switch too: compare what each stem kept (vocals should be mostly 200 Hz to 8 kHz,
+   bass below ~250 Hz, and so on). Muted stems show dimmed.
+3. Click/drag on the spectrogram to move the playhead, as on the waveform.
+4. Q Stem remembers the view you picked.
 
 Why GPU stems were wrong before v0.2.6: see [docs/GPU-DIAGNOSIS.md](docs/GPU-DIAGNOSIS.md).
 

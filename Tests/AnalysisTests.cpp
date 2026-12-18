@@ -1,3 +1,4 @@
+#include "Analysis/Spectrogram.h"
 #include <juce_core/juce_core.h>
 #include "Analysis/MusicalKey.h"
 #include "Analysis/TrackAnalyzer.h"
@@ -274,7 +275,58 @@ public:
 };
 
 //==============================================================================
+class SpectrogramTests final : public juce::UnitTest
+{
+public:
+    SpectrogramTests() : juce::UnitTest ("Spectrogram view", "Q Stem") {}
+
+    void runTest() override
+    {
+        constexpr double sr = 44100.0;
+        const int n = (int) (10.0 * sr);
+        juce::AudioBuffer<float> audio (2, n);
+        audio.clear();
+        // 1 kHz at 0.5 (-6 dBFS) in the second half only.
+        for (int i = n / 2; i < n; ++i)
+        {
+            const auto v = 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / sr);
+            audio.setSample (0, i, v);
+            audio.setSample (1, i, v);
+        }
+
+        beginTest ("A tone shows at its frequency, level and time");
+        const auto s = Spectrogram::compute (audio, sr, 512, 128);
+        expectEquals (s->columns, 512);
+        expectEquals (s->rows, 128);
+        expectEquals ((int) s->db.size(), 512 * 128);
+        expectWithinAbsoluteError (s->peakDb, -6.0f, 0.5f);
+
+        const auto toneRow = juce::roundToInt (s->rowOfFrequency (1000.0f));
+        int loudestRow = 0;
+        for (int r = 0; r < s->rows; ++r)
+            if (s->at (r, 400) > s->at (loudestRow, 400))
+                loudestRow = r;
+        expect (std::abs (loudestRow - toneRow) <= 1, "loudest row " + juce::String (loudestRow) + " vs 1 kHz row " + juce::String (toneRow));
+        expectWithinAbsoluteError (s->frequencyOfRow ((float) toneRow), 1000.0f, 60.0f);
+        expectLessThan (s->at (toneRow, 100), -100.0f, "silent first half");
+        expectLessThan (s->at (s->rows - 5, 400), -60.0f, "nothing far above the tone");
+
+        beginTest ("Edge cases: very short audio, 22 kHz audio, empty audio");
+        juce::AudioBuffer<float> tiny (1, 100);
+        tiny.clear();
+        tiny.setSample (0, 50, 1.0f);
+        const auto t = Spectrogram::compute (tiny, sr, 64, 32);
+        expectEquals ((int) t->db.size(), 64 * 32);
+        expect (t->peakDb > -70.0f, "click shows up (an impulse spreads over all 2048 bins: about -60 dB each)");
+        const auto low = Spectrogram::compute (audio, 22050.0, 64, 32);
+        expectLessThan (low->maxHz, 11025.0f);
+        juce::AudioBuffer<float> empty (2, 0);
+        expectEquals (Spectrogram::compute (empty, sr)->columns, 0);
+    }
+};
+
 static MusicalKeyTests musicalKeyTests;
+static SpectrogramTests spectrogramTests;
 static TempoTests      tempoTests;
 static KeyTests        keyTests;
 

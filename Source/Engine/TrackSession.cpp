@@ -32,9 +32,10 @@ namespace
         Work work;
     };
 
-    std::shared_ptr<const TrackSession::Overview> makeOverview (const juce::AudioBuffer<float>& audio)
+    std::shared_ptr<const TrackSession::Overview> makeOverview (const juce::AudioBuffer<float>& audio, double sampleRate)
     {
         auto overview = std::make_shared<TrackSession::Overview>();
+        overview->spectrogram = Spectrogram::compute (audio, sampleRate);
         const auto numSamples = audio.getNumSamples();
         const auto buckets = juce::jmax (1, juce::jmin (overviewBuckets, numSamples));
 
@@ -268,7 +269,7 @@ void TrackSession::startJob (int thisGeneration, juce::File file)
         loaded->skippedSeconds = decoded.skippedSeconds;
         loaded->truncated      = decoded.truncated;
         loaded->audio          = std::make_shared<juce::AudioBuffer<float>> (std::move (decoded.stereo));
-        loaded->overview       = makeOverview (*loaded->audio);
+        loaded->overview       = makeOverview (*loaded->audio, decoded.sampleRate);
 
         // Hand the audio over now so the waveform and playback are available
         // while analysis is still running.
@@ -849,7 +850,7 @@ void TrackSession::startSeparation()
             return fail (saved.getErrorMessage());
 
         for (const auto& stem : stems.audio)
-            result->overviews.push_back (makeOverview (stem));
+            result->overviews.push_back (makeOverview (stem, sampleRate));
 
         result->audio = std::make_shared<PreviewSource::StemAudio> (std::move (stems.audio));
 
