@@ -60,18 +60,21 @@ void LevelMeter::paint (juce::Graphics& g)
 {
     auto area = getLocalBounds();
 
-    // Channel label ("L" / "R")
-    g.setColour (QStemTheme::textSecondary);
-    g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-    g.drawText (name, area.removeFromLeft (labelWidth), juce::Justification::centredLeft);
+    if (! compact)
+    {
+        // Channel label ("L" / "R")
+        g.setColour (QStemTheme::textSecondary);
+        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        g.drawText (name, area.removeFromLeft (labelWidth), juce::Justification::centredLeft);
 
-    // Numeric readout
-    const auto readoutArea = area.removeFromRight (readoutWidth);
-    const auto readoutText = displayDb <= minDb ? juce::String ("-inf dB")
-                                                : juce::String (holdDb, 1) + " dB";
-    g.setColour (clipped ? QStemTheme::clip : QStemTheme::textPrimary);
-    g.setFont (juce::FontOptions (13.0f));
-    g.drawText (readoutText, readoutArea, juce::Justification::centredRight);
+        // Numeric readout
+        const auto readoutArea = area.removeFromRight (readoutWidth);
+        const auto readoutText = displayDb <= minDb ? juce::String ("-inf dB")
+                                                    : juce::String (holdDb, 1) + " dB";
+        g.setColour (clipped ? QStemTheme::clip : QStemTheme::textPrimary);
+        g.setFont (juce::FontOptions (13.0f));
+        g.drawText (readoutText, readoutArea, juce::Justification::centredRight);
+    }
 
     // Bar track
     auto bar = area.reduced (0, 2).toFloat();

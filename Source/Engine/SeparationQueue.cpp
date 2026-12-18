@@ -172,6 +172,15 @@ void SeparationQueue::startNext()
         if (hasStems (item.file))
         {
             item.stemsFolder = TrackSession::stemsFolderFor (item.file);
+            // BPM/key for the report from the original's tags (written by an earlier run).
+            const auto tags = TagIO::read (item.file);
+            if (tags.bpm.has_value())
+                item.bpm = TagIO::formatBpm (*tags.bpm);
+            if (tags.key.has_value())
+            {
+                item.key = TagIO::formatKey (*tags.key, TagIO::KeyNotation::standard);
+                item.camelot = TagIO::formatKey (*tags.key, TagIO::KeyNotation::camelot);
+            }
             finishCurrent (Status::skipped, "stems already in " + item.stemsFolder.getFullPathName());
             return;
         }
@@ -189,7 +198,7 @@ void SeparationQueue::startNext()
     running = false;
     phase = Phase::idle;
     writeReport();
-    SeparationSafety::log ("Batch finished: " + summary());
+    SeparationSafety::log (summary());
     sendChangeMessage();
 }
 

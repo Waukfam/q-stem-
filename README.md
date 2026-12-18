@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 3, workspace (v0.3.1: batch queue).**
+> **Current stage: Milestone 3, workspace (v0.3.2: stem volume + meters).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -123,20 +123,15 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.3.1
+## Test checklist for v0.3.2
 
-1. **Batch queue (standalone app):** drag several tracks, or a folder, onto Q Stem. They're
-   separated one after another with your current settings (quality, processor, format, folder).
-   The footer shows "Batch 2 of 5: <track>"; **Queue** lists every track and its status (click a
-   finished one to open its stems folder); **Stop batch** stops now.
-   - Dropping more tracks while it runs adds them to the end.
-   - Tracks whose stems are already in the output folder are skipped.
-   - Each original track gets its BPM + key tags (Queue → untick to turn off).
-   - A CSV report lands in Desktop\Q Stem (or your chosen folder): "Q Stem batch <date>.csv".
-   - Dropping a single track still just opens it, as before.
-2. **Loud tracks keep your format:** with FLAC or MP3 (or 16/24-bit WAV/AIFF) chosen and stems that
-   would clip, all four stems are turned down by the same amount (the status says how much) instead
-   of switching to 32-bit float WAV. Options → *If stems would clip* switches back.
+1. **Stem volume:** after a separation, each stem lane has a fader (-inf to +6 dB) with a dB readout.
+   Drag it while playing: only that stem gets louder/quieter. Double-click a fader: back to 0 dB.
+   It's **preview only**: the saved stem files (and drag-to-DAW) are unchanged.
+2. **Stem meters:** each lane has a small level meter that moves with that stem (at its volume),
+   also while the original track is playing.
+3. A new track starts with every fader at 0 dB.
+4. **Batch report:** skipped tracks now show their BPM and key (from the original's tags).
 
 Why GPU stems were wrong before v0.2.6: see [docs/GPU-DIAGNOSIS.md](docs/GPU-DIAGNOSIS.md).
 

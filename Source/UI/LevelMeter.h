@@ -20,6 +20,9 @@ public:
     /** Clear the clip indicator. Also happens when the meter is clicked. */
     void resetClip();
 
+    /** Compact: just the bar (no channel label, no dB readout), for stem lanes. */
+    void setCompact (bool shouldBeCompact)          { compact = shouldBeCompact; repaint(); }
+
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override   { resetClip(); }
 
@@ -34,6 +37,7 @@ private:
     float holdDb     = minDb;   // peak-hold marker
     int   holdFrames = 0;       // frames left before the hold marker falls
     bool  clipped    = false;
+    bool  compact    = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LevelMeter)
 };

@@ -162,6 +162,10 @@ int main()
     for (const auto& item : queue.getItems())
         skipped += item.status == SeparationQueue::Status::skipped ? 1 : 0;
     check (skipped == 3, "all 3 skipped (stems already there)");
+    for (const auto& item : queue.getItems())
+        if (item.status == SeparationQueue::Status::skipped && item.file.getFileName() == "Alpha.wav")
+            check (item.bpm.isNotEmpty() && item.camelot.isNotEmpty(), "skipped row has BPM/key from the original's tags: "
+                                                                        + item.bpm + " " + item.camelot);
 
     std::cout << "Stop:" << std::endl;
     stems.deleteRecursively();

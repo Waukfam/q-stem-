@@ -939,6 +939,7 @@ void TrackSession::resetSeparation()
     stemAudio.reset();
     stemMuted.fill (false);
     stemSoloed.fill (false);
+    stemGainDb.fill (0.0);
 }
 
 void TrackSession::applySeparationProgress (int thisGeneration, Separation::Stage stage, float progress, juce::String device)
@@ -975,6 +976,7 @@ void TrackSession::applySeparation (int thisGeneration, std::shared_ptr<Separate
     stemAudio = result->audio;
     stemMuted.fill (false);
     stemSoloed.fill (false);
+    stemGainDb.fill (0.0);
     if (memorySource != nullptr)
         memorySource->setStems (stemAudio);
     updatePreviewMix();
@@ -1047,6 +1049,24 @@ void TrackSession::setStemSoloed (int index, bool shouldSolo)
     sendChangeMessage();
 }
 
+void TrackSession::setStemGainDb (int index, double db)
+{
+    if (! juce::isPositiveAndBelow (index, PreviewSource::maxStems))
+        return;
+    stemGainDb[(size_t) index] = juce::jlimit (minStemDb, maxStemDb, db);
+    updatePreviewMix();
+}
+
+double TrackSession::getStemGainDb (int index) const noexcept
+{
+    return juce::isPositiveAndBelow (index, PreviewSource::maxStems) ? stemGainDb[(size_t) index] : 0.0;
+}
+
+float TrackSession::takeStemPeak (int index) noexcept
+{
+    return memorySource != nullptr ? memorySource->takeStemPeak (index) : 0.0f;
+}
+
 bool TrackSession::isStemMuted (int index) const noexcept
 {
     return juce::isPositiveAndBelow (index, PreviewSource::maxStems) && stemMuted[(size_t) index];
@@ -1063,21 +1083,28 @@ void TrackSession::updatePreviewMix()
         return;
 
     const auto numStems = stemAudio != nullptr ? juce::jmin ((int) stemAudio->size(), PreviewSource::maxStems) : 0;
-    bool anySolo = false, anyMute = false;
+    bool anySolo = false, anyMute = false, anyVolume = false;
     for (int i = 0; i < numStems; ++i)
     {
         anySolo = anySolo || stemSoloed[(size_t) i];
         anyMute = anyMute || stemMuted[(size_t) i];
+        anyVolume = anyVolume || std::abs (stemGainDb[(size_t) i]) > 0.001;
     }
 
     // Untouched stems: play the original file itself, not the stems' sum.
-    const auto useStems = numStems > 0 && (anySolo || anyMute);
+    const auto useStems = numStems > 0 && (anySolo || anyMute || anyVolume);
 
-    std::array<bool, PreviewSource::maxStems> audible {};
+    std::array<float, PreviewSource::maxStems> gains {}, meters {};
     for (int i = 0; i < numStems; ++i)
-        audible[(size_t) i] = useStems && (anySolo ? stemSoloed[(size_t) i] : ! stemMuted[(size_t) i]);
+    {
+        const auto db = stemGainDb[(size_t) i];
+        const auto volume = db <= minStemDb ? 0.0f : juce::Decibels::decibelsToGain ((float) db);
+        const auto audible = anySolo ? stemSoloed[(size_t) i] : ! stemMuted[(size_t) i];
+        meters[(size_t) i] = audible ? volume : 0.0f;
+        gains[(size_t) i] = useStems ? meters[(size_t) i] : 0.0f;
+    }
 
-    memorySource->setAudible (! useStems, audible);
+    memorySource->setGains (! useStems, gains, meters);
 }
 
 //==============================================================================

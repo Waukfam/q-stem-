@@ -5,7 +5,11 @@ PreviewSource::PreviewSource (std::shared_ptr<const juce::AudioBuffer<float>> m)
 {
     jassert (mix != nullptr);
     for (auto& t : stemTargets)
-        t = false;
+        t = 0.0f;
+    for (auto& t : meterTargets)
+        t = 1.0f;
+    for (auto& p : stemPeaks)
+        p = 0.0f;
     stemGains.fill (0.0f);
 }
 
@@ -24,9 +28,31 @@ void PreviewSource::setStems (std::shared_ptr<const StemAudio> newStems)
 
 void PreviewSource::setAudible (bool mixAudible, const std::array<bool, maxStems>& stemAudible)
 {
+    std::array<float, maxStems> gains {}, meters {};
+    for (size_t i = 0; i < (size_t) maxStems; ++i)
+    {
+        gains[i] = stemAudible[i] ? 1.0f : 0.0f;
+        meters[i] = mixAudible ? 1.0f : gains[i];
+    }
+    setGains (mixAudible, gains, meters);
+}
+
+void PreviewSource::setGains (bool mixAudible, const std::array<float, maxStems>& gains,
+                              const std::array<float, maxStems>& meters)
+{
     mixTarget = mixAudible;
     for (size_t i = 0; i < (size_t) maxStems; ++i)
-        stemTargets[i] = stemAudible[i];
+    {
+        stemTargets[i] = juce::jmax (0.0f, gains[i]);
+        meterTargets[i] = juce::jmax (0.0f, meters[i]);
+    }
+}
+
+float PreviewSource::takeStemPeak (int index) noexcept
+{
+    if (! juce::isPositiveAndBelow (index, maxStems))
+        return 0.0f;
+    return stemPeaks[(size_t) index].exchange (0.0f);
 }
 
 void PreviewSource::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
@@ -68,7 +94,22 @@ void PreviewSource::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
     {
         const auto numStems = juce::jmin ((int) currentStems->size(), maxStems);
         for (int i = 0; i < numStems; ++i)
-            addSource ((*currentStems)[(size_t) i], stemGains[(size_t) i], stemTargets[(size_t) i].load() ? 1.0f : 0.0f);
+        {
+            const auto& stem = (*currentStems)[(size_t) i];
+            addSource (stem, stemGains[(size_t) i], stemTargets[(size_t) i].load());
+
+            // Meter: this block's peak of the stem at its meter gain.
+            if (count > 0)
+            {
+                float peak = 0.0f;
+                for (int ch = 0; ch < stem.getNumChannels(); ++ch)
+                    peak = juce::jmax (peak, stem.getMagnitude (ch, (int) start, count));
+                peak *= meterTargets[(size_t) i].load();
+                auto& slot = stemPeaks[(size_t) i];
+                auto previous = slot.load();
+                while (peak > previous && ! slot.compare_exchange_weak (previous, peak)) {}
+            }
+        }
     }
 
     // currentStems is only this block's extra reference: TrackSession keeps
