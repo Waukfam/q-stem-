@@ -1,4 +1,5 @@
 #include "QStemARA.h"
+#include "Separation/SeparationSafety.h"
 
 #if JucePlugin_Enable_ARA
 
@@ -161,10 +162,21 @@ namespace QStemARA
     {
         if (modification == nullptr)
             return;
+        const auto id = juce::String::fromUTF8 (modification->getPersistentID().c_str());
         if (stems != nullptr)
+        {
+            juce::StringArray gains;
+            for (auto g : stems->gains)
+                gains.add (juce::String (g, 3));
+            SeparationSafety::clipLog ("Send to clip " + id + ": " + stems->label + ", gains " + gains.joinIntoString (" ")
+                                       + ", start " + juce::String (stems->start) + ", files: " + stems->files.joinIntoString (" | "));
             clipStems->set (modification->getPersistentID(), std::move (stems));
+        }
         else
+        {
+            SeparationSafety::clipLog ("Send to clip " + id + ": original audio");
             clipStems->remove (modification->getPersistentID());
+        }
 
         // The clip's sound changed: the DAW should re-render / refresh anything it caches.
         modification->notifyContentChanged (juce::ARAContentUpdateScopes::samplesAreAffected(), true);
@@ -179,6 +191,10 @@ namespace QStemARA
 
         juce::MemoryOutputStream archive;
         clipStems->write (archive, filter != nullptr ? &ids : nullptr);
+        SeparationSafety::clipLog ("Song saved (" + juce::String (filter != nullptr ? (int) ids.size() : -1) + " clips asked for"
+                                   + (filter == nullptr ? ", all" : "") + "). Q Stem clips now: "
+                                   + (clipStems->describe().isEmpty() ? juce::String ("none") : clipStems->describe().joinIntoString ("; "))
+                                   + ". Archive " + juce::String ((int) archive.getDataSize()) + " bytes.");
         return output.write (archive.getData(), archive.getDataSize());
     }
 
@@ -186,7 +202,11 @@ namespace QStemARA
     {
         std::vector<ClipStemsStore::Archived> entries;
         if (! ClipStemsStore::read (input, entries))
+        {
+            SeparationSafety::clipLog ("Song opened: Q Stem's saved data couldn't be read");
             return false;
+        }
+        SeparationSafety::clipLog ("Song opened: " + juce::String ((int) entries.size()) + " Q Stem clip(s) in the song");
 
         for (auto& entry : entries)
         {
@@ -200,7 +220,10 @@ namespace QStemARA
                         if (m->getPersistentID() == entry.modificationID)
                             modification = m;
             if (modification == nullptr)
+            {
+                SeparationSafety::clipLog ("  " + juce::String::fromUTF8 (entry.modificationID.c_str()) + " (" + entry.label + "): clip not in the song any more");
                 continue;
+            }
 
             // The stems themselves come back from their files, in the background.
             const auto id = modification->getPersistentID();
@@ -212,12 +235,19 @@ namespace QStemARA
                 const auto result = ClipStemsStore::load (entry, *restored);
                 juce::MessageManager::callAsync ([entry, weakStore, restored, result]
                 {
+                    const auto id = juce::String::fromUTF8 (entry.modificationID.c_str());
                     if (auto store = weakStore.lock())
                     {
                         if (result.wasOk())
+                        {
                             store->set (entry.modificationID, restored);
+                            SeparationSafety::clipLog ("  " + id + ": restored \"" + entry.label + "\" from " + juce::String (entry.files.size()) + " stem files");
+                        }
                         else
-                            DBG ("Q Stem: clip stems not restored (" + result.getErrorMessage() + "): playing the original");
+                        {
+                            store->noteRestoreFailure (entry.modificationID, entry.label, result.getErrorMessage());
+                            SeparationSafety::clipLog ("  " + id + ": NOT restored (" + result.getErrorMessage() + "): the clip plays its original");
+                        }
                     }
                 });
             });

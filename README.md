@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 4, Q Stem on a clip in Studio One (v0.4.2: send stems to the clip, resizable editor).**
+> **Current stage: Milestone 4, Q Stem on a clip in Studio One (v0.4.3: clip stems come back with the song).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -122,6 +122,18 @@ kept as `separation-crash.log`.
 (e.g. analysed by Mixed In Key). Q Stem analyses every track (subfolders included) **without
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
+
+## Test checklist for v0.4.3
+
+1. **Reopening a song shows the clip's stems:** send stems to a clip (any choice), save, close, reopen,
+   then open Q Stem on that clip. The stem lanes are filled straight away (no separating again), and
+   for *What you hear now* the M / S buttons and faders come back as you left them.
+2. **"What you hear now" survives save + reopen** (e.g. solo vocals → *What you hear now* → save →
+   reopen: the clip still plays vocals only).
+3. **MP3 stems:** sending to a clip now also writes lossless copies in a "For the song (lossless)"
+   folder next to the stems, so the clip comes back after reopening even with MP3 stems.
+4. If a clip ever comes back as the original, Q Stem now says why, and **Logs\clips.log** (in
+   %APPDATA%\Q Stem) records every send, save and reopen. Please send that file.
 
 ## Test checklist for v0.4.2
 

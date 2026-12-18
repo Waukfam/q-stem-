@@ -91,6 +91,12 @@ private:
     QStemARA::DocumentController* documentController() const;
     void sendToClip (StemsPanel::ClipChoice);
     void refreshClipLabel();
+    void adoptClipStemsIfAny();      // after loading a clip that the song says plays stems
+    bool adoptAfterLoad = false;
+    juce::int64 loadedClipLength = 0;
+    /** MP3 stems can't rebuild a clip when the song reopens: write lossless copies for it. */
+    void writeLosslessCopiesForSong();
+    std::shared_ptr<int> aliveToken = std::make_shared<int> (0);
    #endif
     juce::TextButton cancelBatchButton { "Cancel" };
     juce::TextButton openReportButton  { "Open report" };

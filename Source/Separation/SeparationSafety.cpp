@@ -263,6 +263,21 @@ namespace SeparationSafety
     //==========================================================================
     juce::File logFolder()       { return appFolder().getChildFile ("Logs"); }
     juce::File logFile()         { return logFolder().getChildFile ("separation.log"); }
+    juce::File clipLogFile()     { return logFolder().getChildFile ("clips.log"); }
+
+    void clipLog (const juce::String& line)
+    {
+        static juce::CriticalSection clipLogLock;
+        const juce::ScopedLock sl (clipLogLock);
+        const auto file = clipLogFile();
+        file.getParentDirectory().createDirectory();
+        if (file.getSize() > 200 * 1024)
+        {
+            const auto keep = file.loadFileAsString().getLastCharacters (100 * 1024);
+            file.replaceWithText (keep);
+        }
+        file.appendText (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H:%M:%S  ") + line + "\n", false, false, "\n");
+    }
     juce::File crashLogFile()    { return logFolder().getChildFile ("separation-crash.log"); }
 
     void beginLog (const juce::String& heading)

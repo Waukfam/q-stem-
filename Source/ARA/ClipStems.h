@@ -52,6 +52,12 @@ public:
     std::shared_ptr<const ClipStems> find (const std::string& modificationID) const noexcept;
     std::shared_ptr<const ClipStems> get (const std::string& modificationID) const;   // message thread
 
+    /** A clip whose stems couldn't be rebuilt when the song was opened (message thread). */
+    void noteRestoreFailure (const std::string& modificationID, const juce::String& label, const juce::String& reason);
+    juce::String restoreFailure (const std::string& modificationID) const;     // "" if none
+    /** Every entry, for the log: "id: label (n files)". */
+    juce::StringArray describe() const;
+
     // ---- Archive (in the DAW's song file) ----
     /** Writes the entries for these modification IDs (all if 'only' is null). */
     void write (juce::OutputStream&, const std::vector<std::string>* only) const;
@@ -74,4 +80,5 @@ private:
     mutable juce::SpinLock lock;
     std::map<std::string, std::shared_ptr<const ClipStems>> entries;
     std::vector<std::shared_ptr<const ClipStems>> retired;   // freed here, never on the audio thread
+    std::map<std::string, juce::String> failures;
 };

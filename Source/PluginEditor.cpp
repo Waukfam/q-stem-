@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Separation/SeparationSafety.h"
 
 #if JucePlugin_Build_Standalone
  // For the standalone app's audio device (StandalonePluginHolder).
@@ -258,6 +259,44 @@ juce::ARAAudioModification* QStemEditor::findLoadedModification() const
     return nullptr;
 }
 
+void QStemEditor::adoptClipStemsIfAny()
+{
+    if (! adoptAfterLoad)
+        return;
+    const auto& state = session.getState();
+    const auto& sep = session.getSeparation();
+    if (! state.isClip || (state.stage != TrackSession::Stage::analysing && state.stage != TrackSession::Stage::ready))
+        return;   // not loaded yet
+    adoptAfterLoad = false;
+    if (sep.hasStems() || sep.isRunning())
+        return;
+
+    auto* dc = documentController();
+    if (dc == nullptr || loadedModificationID.empty())
+        return;
+
+    // The song says this clip plays stems: show them (no need to separate again).
+    if (auto saved = dc->getClipStems().get (loadedModificationID))
+    {
+        if (saved->stems != nullptr && saved->start == loadedClipStart && saved->length() == loadedClipLength
+            && juce::approximatelyEqual (saved->sampleRate, loadedClipSampleRate))
+        {
+            juce::Array<juce::File> files;
+            for (const auto& f : saved->files)
+                files.add (juce::File (f));
+            const juce::StringArray names { "drums", "bass", "other", "vocals" };
+            session.adoptStems (saved->stems, names, files, saved->loweredDb, saved->gains);
+            SeparationSafety::clipLog ("Editor: showing the clip's saved stems (" + saved->label + ")");
+            showTransientStatus ("This clip plays: " + saved->label + " (from the song). Its stems are loaded.");
+        }
+        return;
+    }
+
+    if (const auto failure = dc->getClipStems().restoreFailure (loadedModificationID); failure.isNotEmpty())
+        showTransientStatus ("When the song was saved, this clip played stems, but " + failure.fromFirstOccurrenceOf ("\" ", false, false)
+                             + ". It plays its original audio: separate it again and send it to the clip.");
+}
+
 void QStemEditor::refreshClipLabel()
 {
     auto* dc = documentController();
@@ -275,14 +314,77 @@ void QStemEditor::refreshClipLabel()
                 files.add (f.getFullPathName());
             if (session.getState().isClip && sep.hasStems() && session.getStemAudio() == current->stems && files != current->files)
             {
-                auto updated = std::make_shared<ClipStems> (*current);
-                updated->files = files;
-                updated->loweredDb = sep.loweredDb;
-                dc->getClipStems().set (loadedModificationID, updated);
+                if (! sep.mp3)
+                {
+                    auto updated = std::make_shared<ClipStems> (*current);
+                    updated->files = files;
+                    updated->loweredDb = sep.loweredDb;
+                    dc->getClipStems().set (loadedModificationID, updated);
+                }
+                else if (! current->files.isEmpty()
+                         && juce::File (current->files[0]).getParentDirectory().getFileName() != "For the song (lossless)")
+                {
+                    writeLosslessCopiesForSong();   // re-saved as MP3: the song needs lossless copies
+                }
             }
         }
     }
     stemsPanel.setClipLabel (label);
+}
+
+void QStemEditor::writeLosslessCopiesForSong()
+{
+    auto* dc = documentController();
+    const auto& sep = session.getSeparation();
+    auto stems = session.getStemAudio();
+    if (dc == nullptr)
+        return;
+    // MP3 stems aren't sample-exact, so the song can't rebuild the clip from
+    // them: keep lossless copies (32-bit float WAV) next to them for that.
+    if (! sep.files.isEmpty() && stems != nullptr)
+    {
+        const auto folder = sep.files[0].getParentDirectory().getChildFile ("For the song (lossless)");
+        const auto mp3Files = sep.files;
+        const auto rate = loadedClipSampleRate;
+        const auto id = loadedModificationID;
+        const auto lowered = sep.loweredDb;
+        std::weak_ptr<void> alive = aliveToken;
+        auto* dcPtr = dc;
+        juce::Thread::launch ([stems, folder, mp3Files, rate, id, lowered, alive, dcPtr]
+        {
+            juce::StringArray written;
+            folder.createDirectory();
+            juce::WavAudioFormat wav;
+            for (size_t i = 0; i < stems->size() && (int) i < mp3Files.size(); ++i)
+            {
+                const auto target = folder.getChildFile (mp3Files[(int) i].getFileNameWithoutExtension() + ".wav");
+                auto copy = (*stems)[i];
+                if (lowered > 0.0)
+                    copy.applyGain (juce::Decibels::decibelsToGain ((float) -lowered));   // same level as the saved files
+                target.deleteFile();
+                std::unique_ptr<juce::OutputStream> out (new juce::FileOutputStream (target));
+                bool ok = false;
+                if (auto w = wav.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (rate)
+                                                         .withNumChannels (copy.getNumChannels()).withBitsPerSample (32)
+                                                         .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint)))
+                    ok = w->writeFromAudioSampleBuffer (copy, 0, copy.getNumSamples()) && w->flush();
+                if (ok)
+                    written.add (target.getFullPathName());
+            }
+            juce::MessageManager::callAsync ([written, id, alive, dcPtr, stems]
+            {
+                if (alive.expired() || written.size() != (int) stems->size())
+                    return;
+                if (auto current = dcPtr->getClipStems().get (id); current != nullptr && current->stems == stems)
+                {
+                    auto updated = std::make_shared<ClipStems> (*current);
+                    updated->files = written;
+                    dcPtr->getClipStems().set (id, updated);
+                    SeparationSafety::clipLog ("MP3 stems: lossless copies for the song in " + juce::File (written[0]).getParentDirectory().getFullPathName());
+                }
+            });
+        });
+    }
 }
 
 void QStemEditor::sendToClip (StemsPanel::ClipChoice choice)
@@ -351,9 +453,10 @@ void QStemEditor::sendToClip (StemsPanel::ClipChoice choice)
 
     dc->setClipStems (modification, clip);
     refreshClipLabel();
-    showTransientStatus (sep.mp3 ? "The clip now plays: " + clip->label + ". Stems are MP3, so when the song is reopened the clip "
-                                   "goes back to its original (save stems as WAV/AIFF/FLAC to keep this)."
-                                 : "The clip now plays: " + clip->label + " (saved with the song). Choose Original to undo.");
+    showTransientStatus ("The clip now plays: " + clip->label + " (saved with the song). Choose Original to undo.");
+
+    if (sep.mp3)
+        writeLosslessCopiesForSong();
 }
 
 void QStemEditor::loadClipFromDaw()
@@ -411,7 +514,9 @@ void QStemEditor::loadClipFromDaw()
     loadedClipKey = juce::String::toHexString ((juce::pointer_sized_int) region);
     loadedModificationID = region->getAudioModification()->getPersistentID();
     loadedClipStart = start;
+    loadedClipLength = end - start;
     loadedClipSampleRate = sampleRate;
+    adoptAfterLoad = true;
 
     session.loadClip (name, [reader, start, end, sampleRate, channels] (AudioFileLoader::LoadedAudio& out,
                                                                         const std::function<bool()>& shouldAbort)
@@ -454,7 +559,10 @@ void QStemEditor::changeListenerCallback (juce::ChangeBroadcaster*)
     refreshFromSession();
    #if JucePlugin_Enable_ARA
     if (onClip())
+    {
+        adoptClipStemsIfAny();
         refreshClipLabel();
+    }
    #endif
 }
 
