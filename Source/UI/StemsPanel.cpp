@@ -198,6 +198,11 @@ StemsPanel::StemsPanel (TrackSession& s) : session (s)
     optionsButton.onClick = [this] { showOptionsMenu(); };
     addAndMakeVisible (optionsButton);
 
+    clipButton.setTooltip ("Send stems to the clip: choose what the clip on your DAW's timeline plays "
+                           "(e.g. vocals only, or no vocals). Saved with the song.");
+    clipButton.onClick = [this] { showClipMenu(); };
+    addChildComponent (clipButton);
+
     dragAll.setTooltip (dragAll.getHelpText());
     addChildComponent (dragAll);
 
@@ -295,6 +300,8 @@ void StemsPanel::refresh()
     const auto hasStems = sep.hasStems();
 
     separateButton.setEnabled (hasTrack && ! running);
+    clipButton.setVisible (onClipChoice != nullptr);
+    clipButton.setEnabled (hasStems && ! running && state.isClip);
     processorBox.setEnabled (! running);
     if (! running)
     {
@@ -487,6 +494,11 @@ void StemsPanel::resized()
     }
     optionsButton.setBounds (header.removeFromRight (76));
     header.removeFromRight (8);
+    if (clipButton.isVisible())
+    {
+        clipButton.setBounds (header.removeFromRight (juce::jlimit (150, 230, clipButton.getBestWidthForHeight (28) + 16)));
+        header.removeFromRight (8);
+    }
     logButton.setBounds (header.removeFromRight (52));
     header.removeFromRight (8);
     if (folderButton.isVisible())
@@ -531,6 +543,37 @@ void StemsPanel::resized()
 }
 
 //==============================================================================
+void StemsPanel::setClipLabel (const juce::String& whatTheClipPlays)
+{
+    clipButton.setButtonText ("Clip plays: " + whatTheClipPlays + juce::String::fromUTF8 (" \xe2\x96\xbe"));
+    resized();
+}
+
+void StemsPanel::showClipMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("What the clip plays on the timeline");
+    menu.addItem (1, "Original audio");
+    menu.addSeparator();
+    menu.addItem (2, "Vocals only (acapella)");
+    menu.addItem (6, "No vocals (instrumental)");
+    menu.addItem (3, "Drums only");
+    menu.addItem (4, "Bass only");
+    menu.addItem (5, "Other only (music)");
+    menu.addSeparator();
+    menu.addItem (7, "What you hear now (your mute / solo / volumes)");
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&clipButton),
+                        [safe = juce::Component::SafePointer<StemsPanel> (this)] (int id)
+    {
+        if (safe == nullptr || id == 0 || safe->onClipChoice == nullptr)
+            return;
+        static constexpr ClipChoice choices[] = { ClipChoice::original, ClipChoice::vocals, ClipChoice::drums, ClipChoice::bass,
+                                                  ClipChoice::other, ClipChoice::instrumental, ClipChoice::currentMix };
+        safe->onClipChoice (choices[id - 1]);
+    });
+}
+
 void StemsPanel::setViewMode (WaveformView::Mode mode)
 {
     for (auto& lane : lanes)

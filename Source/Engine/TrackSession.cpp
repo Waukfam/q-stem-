@@ -930,6 +930,8 @@ void TrackSession::resaveStems()
                     if (! saved.files.contains (old) && old.getParentDirectory() == self->separation.folder)
                         old.deleteFile();
                 self->separation.files = saved.files;
+                self->separation.loweredDb = saved.loweredDb;
+                self->separation.mp3 = saved.format == StemExporter::Format::mp3;
                 self->separation.savedAsFloat = saved.usedFloat;
                 self->separation.format = describeExport (saved, options);
                 self->writeTagsToStems();
@@ -998,6 +1000,8 @@ void TrackSession::applySeparation (int thisGeneration, std::shared_ptr<Separate
     separation.seconds      = result->seconds;
     separation.names        = result->names;
     separation.files        = result->saved.files;
+    separation.loweredDb    = result->saved.loweredDb;
+    separation.mp3          = result->saved.format == StemExporter::Format::mp3;
     separation.savedAsFloat = result->saved.usedFloat;
     separation.format       = describeExport (result->saved, result->exportOptions);
     separation.folder       = result->folder;

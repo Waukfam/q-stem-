@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
+#include "ARA/QStemARA.h"
 #include "UI/AnalysisCards.h"
 #include "UI/LevelMeter.h"
 #include "UI/QStemLookAndFeel.h"
@@ -82,6 +83,14 @@ private:
     void onNewSelection (const juce::ARAViewSelection&) override;
     juce::ARAPlaybackRegion* clipToLoad() const;
     juce::String loadedClipKey;                 // which region/source is loaded
+    // The loaded clip, for "send to clip" (its ARA audio modification and where the stems start in it)
+    std::string loadedModificationID;
+    juce::int64 loadedClipStart = 0;
+    double loadedClipSampleRate = 0.0;
+    juce::ARAAudioModification* findLoadedModification() const;
+    QStemARA::DocumentController* documentController() const;
+    void sendToClip (StemsPanel::ClipChoice);
+    void refreshClipLabel();
    #endif
     juce::TextButton cancelBatchButton { "Cancel" };
     juce::TextButton openReportButton  { "Open report" };
@@ -91,6 +100,7 @@ private:
     void showQueueList();
     SeparationQueue& queue;
     bool queueWasRunning = false;
+    bool compact = false;   // short window (e.g. a DAW's editor panel): cards folded away
 
     juce::Slider volumeSlider { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
 

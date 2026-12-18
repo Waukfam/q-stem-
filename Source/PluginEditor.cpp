@@ -14,6 +14,9 @@ namespace
     constexpr int defaultWidth  = 1040;
     constexpr int defaultHeight = 900;
     constexpr int stemsHeight   = 250;
+    constexpr int minEditorWidth = 900, minEditorHeight = 420;
+    constexpr int compactStemsMin = 176;   // 4 lanes stay usable
+    constexpr int trackMinHeight = 150;    // name line, a strip of waveform, transport
     constexpr int padding       = 20;
     constexpr int headerHeight  = 64;
     constexpr int footerHeight  = 36;
@@ -69,6 +72,7 @@ QStemEditor::QStemEditor (QStemProcessor& p)
        #if JucePlugin_Enable_ARA
         if (auto* view = getARAEditorView())
             view->addListener (this);
+        stemsPanel.onClipChoice = [this] (StemsPanel::ClipChoice choice) { sendToClip (choice); };
        #endif
         if (session.getState().stage == TrackSession::Stage::empty)
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<QStemEditor> (this)]
@@ -157,7 +161,10 @@ QStemEditor::QStemEditor (QStemProcessor& p)
     setWantsKeyboardFocus (isStandalone());
 
     setResizable (true, true);
-    setResizeLimits (900, 800, 7680, 4320);   // up to an 8K screen, so maximise fills it
+    // Shrinks down to a DAW's editor panel (e.g. Studio One's, when Q Stem is on
+    // a clip): below the full layout the analysis cards fold into one line and
+    // the panels share what's left (see resized()). Up to an 8K screen.
+    setResizeLimits (minEditorWidth, minEditorHeight, 7680, 4320);
     setSize (defaultWidth, defaultHeight);
 
     refreshFromSession();
@@ -230,6 +237,125 @@ void QStemEditor::onNewSelection (const juce::ARAViewSelection& selection)
 }
 #endif
 
+QStemARA::DocumentController* QStemEditor::documentController() const
+{
+    if (auto* view = getARAEditorView())
+        return QStemARA::DocumentController::of (view->getDocumentController());
+    if (auto* renderer = processor.getPlaybackRenderer())
+        return QStemARA::DocumentController::of (renderer->getDocumentController());
+    return nullptr;
+}
+
+juce::ARAAudioModification* QStemEditor::findLoadedModification() const
+{
+    auto* dc = documentController();
+    if (dc == nullptr || loadedModificationID.empty())
+        return nullptr;
+    for (auto* source : dc->getDocument()->getAudioSources())
+        for (auto* modification : source->getAudioModifications())
+            if (modification->getPersistentID() == loadedModificationID)
+                return modification;
+    return nullptr;
+}
+
+void QStemEditor::refreshClipLabel()
+{
+    auto* dc = documentController();
+    juce::String label ("Original");
+    if (dc != nullptr && ! loadedModificationID.empty())
+    {
+        if (auto current = dc->getClipStems().get (loadedModificationID))
+        {
+            label = current->label;
+
+            // Stems re-saved (new format / names): the song must point at the new files.
+            const auto& sep = session.getSeparation();
+            juce::StringArray files;
+            for (const auto& f : sep.files)
+                files.add (f.getFullPathName());
+            if (session.getState().isClip && sep.hasStems() && session.getStemAudio() == current->stems && files != current->files)
+            {
+                auto updated = std::make_shared<ClipStems> (*current);
+                updated->files = files;
+                updated->loweredDb = sep.loweredDb;
+                dc->getClipStems().set (loadedModificationID, updated);
+            }
+        }
+    }
+    stemsPanel.setClipLabel (label);
+}
+
+void QStemEditor::sendToClip (StemsPanel::ClipChoice choice)
+{
+    auto* dc = documentController();
+    auto* modification = findLoadedModification();
+    const auto& sep = session.getSeparation();
+    auto stems = session.getStemAudio();
+    if (dc == nullptr || modification == nullptr || ! session.getState().isClip)
+    {
+        showTransientStatus ("That clip isn't in the song any more: load a clip again.");
+        return;
+    }
+
+    using Choice = StemsPanel::ClipChoice;
+    if (choice == Choice::original)
+    {
+        dc->setClipStems (modification, nullptr);
+        refreshClipLabel();
+        showTransientStatus ("The clip plays its original audio again.");
+        return;
+    }
+    if (stems == nullptr || stems->empty() || ! sep.hasStems())
+    {
+        showTransientStatus ("Separate the clip first.");
+        return;
+    }
+
+    // One gain per stem, by name (drums, bass, other, vocals).
+    auto clip = std::make_shared<ClipStems>();
+    clip->stems = stems;
+    clip->start = loadedClipStart;
+    clip->sampleRate = loadedClipSampleRate;
+    clip->loweredDb = sep.loweredDb;
+    for (const auto& f : sep.files)
+        clip->files.add (f.getFullPathName());
+
+    for (int i = 0; i < sep.names.size(); ++i)
+    {
+        const auto name = sep.names[i].toLowerCase();
+        float gain = 0.0f;
+        switch (choice)
+        {
+            case Choice::vocals:       gain = name == "vocals" ? 1.0f : 0.0f; break;
+            case Choice::drums:        gain = name == "drums"  ? 1.0f : 0.0f; break;
+            case Choice::bass:         gain = name == "bass"   ? 1.0f : 0.0f; break;
+            case Choice::other:        gain = name == "other"  ? 1.0f : 0.0f; break;
+            case Choice::instrumental: gain = name == "vocals" ? 0.0f : 1.0f; break;
+            case Choice::currentMix:
+            {
+                bool anySolo = false;
+                for (int k = 0; k < sep.names.size(); ++k)
+                    anySolo = anySolo || session.isStemSoloed (k);
+                const auto audible = anySolo ? session.isStemSoloed (i) : ! session.isStemMuted (i);
+                const auto db = session.getStemGainDb (i);
+                gain = audible && db > TrackSession::minStemDb ? juce::Decibels::decibelsToGain ((float) db) : 0.0f;
+                break;
+            }
+            case Choice::original: break;
+        }
+        clip->gains.push_back (gain);
+    }
+
+    clip->label = choice == Choice::vocals ? "Vocals" : choice == Choice::drums ? "Drums" : choice == Choice::bass ? "Bass"
+                : choice == Choice::other ? "Other" : choice == Choice::instrumental ? "No vocals" : "Your mix";
+
+    dc->setClipStems (modification, clip);
+    refreshClipLabel();
+    showTransientStatus (sep.mp3 ? "The clip now plays: " + clip->label + ". Stems are MP3, so when the song is reopened the clip "
+                                   "goes back to its original (save stems as WAV/AIFF/FLAC to keep this)."
+                                 : "The clip now plays: " + clip->label + " (saved with the song). Choose Original to undo.");
+}
+
 void QStemEditor::loadClipFromDaw()
 {
    #if JucePlugin_Enable_ARA
@@ -283,6 +409,9 @@ void QStemEditor::loadClipFromDaw()
             delete r;
     });
     loadedClipKey = juce::String::toHexString ((juce::pointer_sized_int) region);
+    loadedModificationID = region->getAudioModification()->getPersistentID();
+    loadedClipStart = start;
+    loadedClipSampleRate = sampleRate;
 
     session.loadClip (name, [reader, start, end, sampleRate, channels] (AudioFileLoader::LoadedAudio& out,
                                                                         const std::function<bool()>& shouldAbort)
@@ -323,6 +452,10 @@ bool QStemEditor::isStandalone() const
 void QStemEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     refreshFromSession();
+   #if JucePlugin_Enable_ARA
+    if (onClip())
+        refreshClipLabel();
+   #endif
 }
 
 void QStemEditor::refreshFromSession()
@@ -814,7 +947,30 @@ void QStemEditor::paint (juce::Graphics& g)
         g.drawText (state.file.getFileNameWithoutExtension(), info.removeFromTop (24), juce::Justification::centredLeft, true);
         g.setColour (textSecondary);
         g.setFont (font (13.0f));
-        g.drawText (describeTrackFormat(), info, juce::Justification::centredLeft, true);
+        auto formatLine = describeTrackFormat();
+
+        // Compact layout: the BPM/key cards are hidden, so the result goes here.
+        if (compact && state.stage == Stage::ready)
+        {
+            juce::StringArray result;
+            if (session.getDisplayBpm() > 0.0)
+                result.add (TagIO::formatBpm (session.getDisplayBpm()) + " BPM");
+            if (state.analysis.key.valid)
+                result.add (TagIO::formatKey (state.analysis.key.key, TagIO::KeyNotation::standard) + " ("
+                            + TagIO::formatKey (state.analysis.key.key, TagIO::KeyNotation::camelot) + ")");
+            if (! result.isEmpty())
+            {
+                const auto dot = juce::String::fromUTF8 ("  \xc2\xb7  ");
+                g.setColour (accent);
+                g.setFont (font (14.0f, true));
+                const auto text = result.joinIntoString (dot);
+                const auto width = juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), text) + 16;
+                g.drawText (text, info.removeFromRight (width), juce::Justification::centredRight, false);
+                g.setColour (textSecondary);
+                g.setFont (font (13.0f));
+            }
+        }
+        g.drawText (formatLine, info, juce::Justification::centredLeft, true);
 
         if (state.stage == Stage::failed)
         {
@@ -885,12 +1041,20 @@ void QStemEditor::resized()
 {
     auto area = getLocalBounds();
 
-    headerArea = area.removeFromTop (headerHeight);
+    // Full layout needs about 800 px of height; below that, "compact": smaller
+    // header and margins, the BPM/key/tags cards fold into the track line, and
+    // the stems panel and waveform share the rest (stems keep priority).
+    const auto fullHeight = headerHeight + footerHeight + 2 * padding + cardsHeight + gap + stemsHeight + gap + 180;
+    compact = getHeight() < fullHeight;
+    const auto pad = compact ? 10 : padding;
+    const auto space = compact ? 8 : gap;
+
+    headerArea = area.removeFromTop (compact ? 48 : headerHeight);
     footerArea = area.removeFromBottom (footerHeight);
 
     // Header buttons, right-aligned
     {
-        auto buttons = headerArea.reduced (padding, 14);
+        auto buttons = headerArea.reduced (pad, compact ? 8 : 14);
         openButton.setBounds (buttons.removeFromRight (140));
         buttons.removeFromRight (10);
         compareButton.setBounds (buttons.removeFromRight (160));
@@ -912,26 +1076,34 @@ void QStemEditor::resized()
         queueListButton.setBounds (buttons.removeFromRight (80));
     }
 
-    area.reduce (padding, padding);
+    area.reduce (pad, pad);
 
-    // Cards row
-    auto cards = area.removeFromBottom (cardsHeight);
-    area.removeFromBottom (gap);
-    const auto cardWidth = (cards.getWidth() - 2 * gap) / 3;
-    bpmCard.setBounds (cards.removeFromLeft (cardWidth));
-    cards.removeFromLeft (gap);
-    keyCard.setBounds (cards.removeFromLeft (cardWidth));
-    cards.removeFromLeft (gap);
-    tagsCard.setBounds (cards);
+    // Cards row (full layout only)
+    bpmCard.setVisible (! compact);
+    keyCard.setVisible (! compact);
+    tagsCard.setVisible (! compact);
+    if (! compact)
+    {
+        auto cards = area.removeFromBottom (cardsHeight);
+        area.removeFromBottom (gap);
+        const auto cardWidth = (cards.getWidth() - 2 * gap) / 3;
+        bpmCard.setBounds (cards.removeFromLeft (cardWidth));
+        cards.removeFromLeft (gap);
+        keyCard.setBounds (cards.removeFromLeft (cardWidth));
+        cards.removeFromLeft (gap);
+        tagsCard.setBounds (cards);
+    }
 
     // Stems panel, between the track and the cards
-    stemsPanel.setBounds (area.removeFromBottom (stemsHeight));
-    area.removeFromBottom (gap);
+    const auto stemsSpace = compact ? juce::jlimit (compactStemsMin, stemsHeight, area.getHeight() - trackMinHeight - space)
+                                    : stemsHeight;
+    stemsPanel.setBounds (area.removeFromBottom (stemsSpace));
+    area.removeFromBottom (space);
 
     // Track panel
     trackArea = area;
-    auto inner = trackArea.reduced (16, 12);
-    trackInfoArea = inner.removeFromTop (44);
+    auto inner = trackArea.reduced (16, compact ? 8 : 12);
+    trackInfoArea = inner.removeFromTop (compact ? 38 : 44);
     {
         auto viewButtons = trackInfoArea.withTrimmedTop (8).withTrimmedBottom (8);
         spectrogramViewButton.setBounds (viewButtons.removeFromRight (110));
@@ -939,8 +1111,8 @@ void QStemEditor::resized()
     }
     inner.removeFromTop (6);
 
-    transportArea = inner.removeFromBottom (36);
-    inner.removeFromBottom (8);
+    transportArea = inner.removeFromBottom (compact ? 30 : 36);
+    inner.removeFromBottom (compact ? 4 : 8);
     waveform.setBounds (inner);
 
     auto transport = transportArea;

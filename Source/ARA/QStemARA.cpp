@@ -13,8 +13,9 @@ namespace QStemARA
         };
     }
 
-    PlaybackRenderer::PlaybackRenderer (ARA::PlugIn::DocumentController* dc, juce::ReadWriteLock& lock)
-        : juce::ARAPlaybackRenderer (dc), editLock (lock)
+    PlaybackRenderer::PlaybackRenderer (ARA::PlugIn::DocumentController* dc, juce::ReadWriteLock& lock,
+                                        std::shared_ptr<ClipStemsStore> store)
+        : juce::ARAPlaybackRenderer (dc), editLock (lock), clipStems (std::move (store))
     {
     }
 
@@ -88,7 +89,21 @@ namespace QStemARA
             if (render.isEmpty())
                 continue;
 
-            auto* source = region->getAudioModification()->getAudioSource();
+            auto* modification = region->getAudioModification();
+            auto* source = modification->getAudioSource();
+            const auto count = (int) render.getLength();
+            const auto at = (int) (render.getStart() - block.getStart());
+
+            // "Send to clip": the chosen stems instead of the original, where Q Stem has them.
+            const auto stems = clipStems != nullptr ? clipStems->find (modification->getPersistentID()) : nullptr;
+            auto stemsPart = juce::Range<juce::int64>();
+            if (stems != nullptr && juce::approximatelyEqual (stems->sampleRate, sampleRate))
+            {
+                stemsPart = stems->render (render.getStart() + offset, count, buffer, at);
+                if (stemsPart.getLength() == count)
+                    continue;   // all of this block came from the stems
+            }
+
             const auto it = readers.find (source);
             if (it == readers.end() || ! juce::approximatelyEqual (source->getSampleRate(), sampleRate))
             {
@@ -100,8 +115,6 @@ namespace QStemARA
             if (auto* buffering = dynamic_cast<juce::BufferingAudioReader*> (reader))
                 buffering->setReadTimeout (realtime == juce::AudioProcessor::Realtime::no ? 100 : 0);
 
-            const auto count = (int) render.getLength();
-            const auto at = (int) (render.getStart() - block.getStart());
             const auto sourceChannels = juce::jlimit (1, 2, (int) source->getChannelCount());
 
             scratch.clear (0, at, count);
@@ -111,6 +124,14 @@ namespace QStemARA
             {
                 ok = false;
                 continue;
+            }
+
+            // Where the stems played (block partly outside them), don't add the original too.
+            if (! stemsPart.isEmpty())
+            {
+                const auto skipAt = at + (int) (stemsPart.getStart() - (render.getStart() + offset));
+                for (int ch = 0; ch < scratch.getNumChannels(); ++ch)
+                    scratch.clear (ch, skipAt, (int) stemsPart.getLength());
             }
 
             // Mono clip on a stereo track: both sides. Stereo clip on a mono track: the sum.
@@ -133,7 +154,75 @@ namespace QStemARA
 
     juce::ARAPlaybackRenderer* DocumentController::doCreatePlaybackRenderer() noexcept
     {
-        return new PlaybackRenderer (getDocumentController(), editLock);
+        return new PlaybackRenderer (getDocumentController(), editLock, clipStems);
+    }
+
+    void DocumentController::setClipStems (juce::ARAAudioModification* modification, std::shared_ptr<const ClipStems> stems)
+    {
+        if (modification == nullptr)
+            return;
+        if (stems != nullptr)
+            clipStems->set (modification->getPersistentID(), std::move (stems));
+        else
+            clipStems->remove (modification->getPersistentID());
+
+        // The clip's sound changed: the DAW should re-render / refresh anything it caches.
+        modification->notifyContentChanged (juce::ARAContentUpdateScopes::samplesAreAffected(), true);
+    }
+
+    bool DocumentController::doStoreObjectsToStream (juce::ARAOutputStream& output, const juce::ARAStoreObjectsFilter* filter) noexcept
+    {
+        std::vector<std::string> ids;
+        if (filter != nullptr)
+            for (const auto* modification : filter->getAudioModificationsToStore<juce::ARAAudioModification>())
+                ids.push_back (modification->getPersistentID());
+
+        juce::MemoryOutputStream archive;
+        clipStems->write (archive, filter != nullptr ? &ids : nullptr);
+        return output.write (archive.getData(), archive.getDataSize());
+    }
+
+    bool DocumentController::doRestoreObjectsFromStream (juce::ARAInputStream& input, const juce::ARARestoreObjectsFilter* filter) noexcept
+    {
+        std::vector<ClipStemsStore::Archived> entries;
+        if (! ClipStemsStore::read (input, entries))
+            return false;
+
+        for (auto& entry : entries)
+        {
+            // The archived clip may come back under a new ID (e.g. imported into another song).
+            juce::ARAAudioModification* modification = nullptr;
+            if (filter != nullptr)
+                modification = filter->getAudioModificationToRestoreStateWithID<juce::ARAAudioModification> (entry.modificationID.c_str());
+            else
+                for (auto* source : getDocument()->getAudioSources())
+                    for (auto* m : source->getAudioModifications())
+                        if (m->getPersistentID() == entry.modificationID)
+                            modification = m;
+            if (modification == nullptr)
+                continue;
+
+            // The stems themselves come back from their files, in the background.
+            const auto id = modification->getPersistentID();
+            entry.modificationID = id;
+            std::weak_ptr<ClipStemsStore> weakStore = clipStems;
+            juce::Thread::launch ([entry, weakStore]
+            {
+                auto restored = std::make_shared<ClipStems>();
+                const auto result = ClipStemsStore::load (entry, *restored);
+                juce::MessageManager::callAsync ([entry, weakStore, restored, result]
+                {
+                    if (auto store = weakStore.lock())
+                    {
+                        if (result.wasOk())
+                            store->set (entry.modificationID, restored);
+                        else
+                            DBG ("Q Stem: clip stems not restored (" + result.getErrorMessage() + "): playing the original");
+                    }
+                });
+            });
+        }
+        return ! input.failed();
     }
 }
 
