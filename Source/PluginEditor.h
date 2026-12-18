@@ -91,6 +91,7 @@ private:
     void showQueueList();
     SeparationQueue& queue;
     bool queueWasRunning = false;
+    bool compact = false;   // short window (e.g. a DAW's editor panel): cards folded away
 
     juce::Slider volumeSlider { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
 

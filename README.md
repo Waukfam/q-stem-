@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 4, Q Stem on a clip in Studio One (v0.4.0: ARA).**
+> **Current stage: Milestone 4, Q Stem on a clip in Studio One (v0.4.1: resizable editor).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -123,11 +123,21 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.4.0
+## Test checklist for v0.4.1
+
+1. **Resizable editor (Studio One's edit panel, any DAW, the app):** Q Stem now shrinks down to
+   820 × 420. Below about 800 px tall it switches to a compact layout: the BPM / key / tags cards fold
+   away and BPM + key show on the track line (e.g. "124 BPM · Am (8A)"); the stems keep their room
+   first, the waveform takes the rest. Drag it taller again and the full layout comes back.
+2. **Opening Q Stem on a clip in Studio One 6:** drag **Q Stem** from Browser → Effects (the *Event
+   Editors* folder, if present) **onto the clip** (tooltip must say "Event FX"; hold Alt if it says
+   "Add FX on channel"), or click the clip → Inspector (F4) → Event FX → + → Q Stem.
+
+
 
 1. **Restore down (standalone):** the title bar now has minimise, **maximise / restore down** and
    close. Double-clicking the title bar does the same as maximise.
-2. **Q Stem on a clip in Studio One 6 (ARA):**
+2. **Q Stem on a clip in Studio One 6 (ARA)** (v0.4.0):
    - Install, then let Studio One rescan plug-ins (restart Studio One; if Q Stem's ARA option doesn't
      show, Options → Locations → VST Plug-ins → *Reset Blacklist*, then restart).
    - Right-click an audio event → **Audio → Edit with Q Stem** (like Melodyne). If that command isn't
