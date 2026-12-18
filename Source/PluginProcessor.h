@@ -18,6 +18,9 @@
     playback in the DAW stays glitch-free.
 */
 class QStemProcessor final : public juce::AudioProcessor
+                           #if JucePlugin_Enable_ARA
+                            , public juce::AudioProcessorARAExtension
+                           #endif
 {
 public:
     QStemProcessor();
@@ -35,12 +38,26 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override                    { return true; }
 
+   #if JucePlugin_Enable_ARA
+    juce::AudioProcessorARAExtension* getARAClientExtensions() override { return this; }
+   #endif
+
+    /** True when this instance sits on a clip in the DAW (ARA), not on a track insert. */
+    bool isOnClip() const noexcept
+    {
+       #if JucePlugin_Enable_ARA
+        return isBoundToARA();
+       #else
+        return false;
+       #endif
+    }
+
     //==========================================================================
     const juce::String getName() const override        { return JucePlugin_Name; }
     bool acceptsMidi() const override                  { return false; }
     bool producesMidi() const override                 { return false; }
     bool isMidiEffect() const override                 { return false; }
-    double getTailLengthSeconds() const override       { return 0.0; }
+    double getTailLengthSeconds() const override;
 
     int getNumPrograms() override                      { return 1; }
     int getCurrentProgram() override                   { return 0; }

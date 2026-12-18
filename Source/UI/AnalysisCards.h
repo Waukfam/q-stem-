@@ -79,4 +79,5 @@ private:
     bool keyValid = false;
     MusicalKey key;
     TagIO::KeyNotation notation = TagIO::KeyNotation::standard;
+    bool isClip = false;
 };

@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.3.3 LANGUAGES C CXX)
+project(QStem VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -43,6 +43,29 @@ else()
         GIT_TAG        ${QSTEM_JUCE_VERSION}
         GIT_SHALLOW    TRUE)
     FetchContent_MakeAvailable(JUCE)
+endif()
+
+# -----------------------------------------------------------------------------
+#  ARA SDK (Celemony, Apache 2.0): makes the VST3 an ARA2 plugin, so in Studio
+#  One / Studio Pro it can sit on a clip and read it directly. Pinned release,
+#  fetched like JUCE; -DQSTEM_ARA_SDK_DIR=/path uses a local copy, and
+#  -DQSTEM_ENABLE_ARA=OFF builds without ARA.
+# -----------------------------------------------------------------------------
+option(QSTEM_ENABLE_ARA "Build the VST3 as an ARA2 plugin" ON)
+set(QSTEM_ARA_SDK_DIR "" CACHE PATH "Optional local ARA_SDK checkout (skips download)")
+if(QSTEM_ENABLE_ARA)
+    if(NOT QSTEM_ARA_SDK_DIR)
+        include(FetchContent)
+        FetchContent_Declare(ara_sdk
+            GIT_REPOSITORY https://github.com/Celemony/ARA_SDK.git
+            GIT_TAG        releases/2.3.0
+            GIT_SHALLOW    TRUE
+            GIT_SUBMODULES ARA_API ARA_Library)
+        FetchContent_MakeAvailable(ara_sdk)   # no CMakeLists at its root: download only
+        set(QSTEM_ARA_SDK_DIR "${ara_sdk_SOURCE_DIR}")
+    endif()
+    juce_set_ara_sdk_path("${QSTEM_ARA_SDK_DIR}")
+    message(STATUS "ARA: ${QSTEM_ARA_SDK_DIR}")
 endif()
 
 # -----------------------------------------------------------------------------
@@ -103,6 +126,7 @@ set(QSTEM_BUILD_ID "local" CACHE STRING "Build identifier shown in the UI")
 juce_add_plugin(QStem
     PRODUCT_NAME                "Q Stem"
     COMPANY_NAME                "Waukfam"
+    COMPANY_WEBSITE             "https://github.com/Waukfam"
     BUNDLE_ID                   "com.waukfam.qstem"
     PLUGIN_MANUFACTURER_CODE    Wauk      # 4 chars, at least one upper-case
     PLUGIN_CODE                 Qstm      # 4 chars, exactly one upper-case
@@ -113,6 +137,9 @@ juce_add_plugin(QStem
     IS_MIDI_EFFECT              FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     VST3_CATEGORIES             Fx Analyzer
+    IS_ARA_EFFECT               ${QSTEM_ENABLE_ARA}
+    ARA_ANALYSIS_TYPES          0       # no host-readable analysis (yet)
+    ARA_TRANSFORMATION_FLAGS    0       # plays clips as they are
     COPY_PLUGIN_AFTER_BUILD     FALSE
     NEEDS_WEB_BROWSER           FALSE
     NEEDS_CURL                  FALSE)
@@ -199,6 +226,7 @@ target_sources(QStem
         ${QSTEM_SEPARATION_SOURCES}
         Source/Engine/TrackSession.cpp
         Source/Engine/SeparationQueue.cpp
+        Source/ARA/QStemARA.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
         Source/UI/QStemLookAndFeel.cpp

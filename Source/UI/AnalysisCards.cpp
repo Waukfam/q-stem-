@@ -260,7 +260,8 @@ void TagsCard::update (const TrackSession::State& state, double bpm, TagIO::KeyN
 
     notationBox.setSelectedId (notation == TagIO::KeyNotation::camelot ? 2 : 1, juce::dontSendNotification);
 
-    const auto canWrite = stage == Stage::ready && keyValid && displayBpm > 0.0;
+    isClip = state.isClip;
+    const auto canWrite = ! isClip && stage == Stage::ready && keyValid && displayBpm > 0.0;
     writeButton.setEnabled (canWrite);
     notationBox.setEnabled (stage != Stage::empty);
     repaint();
@@ -283,6 +284,13 @@ void TagsCard::paint (juce::Graphics& g)
         g.setColour (textSecondary);
         g.setFont (font (20.0f));
         g.drawText (waitingText (stage), area.removeFromTop (56), juce::Justification::centredLeft);
+        return;
+    }
+
+    if (isClip)
+    {
+        drawWrappedText (g, "This is a clip in your DAW, so there's no file to tag. The stems carry the BPM and key "
+                            "in their names and tags.", area.removeFromTop (80), font (13.5f), textSecondary);
         return;
     }
 

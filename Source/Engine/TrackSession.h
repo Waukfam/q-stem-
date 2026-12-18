@@ -42,7 +42,8 @@ public:
     struct State
     {
         Stage        stage = Stage::empty;
-        juce::File   file;
+        juce::File   file;     // for a DAW clip: a name-only path (no file on disk)
+        bool         isClip = false;
         juce::String error;
 
         // Decoded audio facts
@@ -91,7 +92,15 @@ public:
     ~TrackSession() override;
 
     //==========================================================================
+    /** Reads a track that isn't a file (a clip in the DAW, via ARA). Runs on a background thread. */
+    using ClipReader = std::function<juce::Result (AudioFileLoader::LoadedAudio&, const std::function<bool()>& shouldAbort)>;
+
     void loadFile (const juce::File&);
+
+    /** Loads audio that isn't a file: a clip on the DAW timeline (ARA). 'name'
+        names the stems and their folder; 'reader' fills in the audio on a
+        background thread. Clips have no original file to tag. */
+    void loadClip (const juce::String& name, ClipReader reader);
     void clear();
 
     //==========================================================================
@@ -182,7 +191,7 @@ public:
 private:
     struct Loaded;   // payload handed from the background thread
 
-    void startJob (int generation, juce::File file);
+    void startJob (int generation, juce::File file, ClipReader clipReader = {});
     void applyLoaded (int generation, std::shared_ptr<Loaded>);
     void applyAnalysis (int generation, TrackAnalyzer::Result, TagIO::Tags);
     void applyFailure (int generation, juce::String error);
