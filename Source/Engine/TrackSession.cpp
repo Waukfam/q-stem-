@@ -215,6 +215,34 @@ void TrackSession::loadFile (const juce::File& file)
     startJob (thisGeneration, file);
 }
 
+void TrackSession::loadClip (const juce::String& name, ClipReader reader)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+
+    setPlaying (false);
+    const auto thisGeneration = ++generation;
+    setPreviewVolumeDb (startVolumeDb);
+
+    transport.setSource (nullptr);
+    memorySource.reset();
+    audio.reset();
+    resetSeparation();
+
+    state = {};
+    state.stage = Stage::loading;
+    state.isClip = true;
+    // A path that only carries the name: stems are named "<clip> - Vocals ..."
+    // and go to "<stems root>/<clip>/". Nothing is ever written at this path.
+    auto legal = juce::File::createLegalFileName (name).trim();
+    if (legal.isEmpty())
+        legal = "Clip";
+    state.file = StemExporter::defaultRoot().getChildFile (legal + ".wav");
+    updatePersistedState();
+    sendChangeMessage();
+
+    startJob (thisGeneration, state.file, std::move (reader));
+}
+
 void TrackSession::clear()
 {
     JUCE_ASSERT_MESSAGE_THREAD
@@ -233,14 +261,14 @@ void TrackSession::clear()
     sendChangeMessage();
 }
 
-void TrackSession::startJob (int thisGeneration, juce::File file)
+void TrackSession::startJob (int thisGeneration, juce::File file, ClipReader clipReader)
 {
     // Stop any previous load; it would be discarded anyway.
     pool.removeAllJobs (true, 5000);
 
     juce::WeakReference<TrackSession> weakThis (this);
 
-    pool.addJob (new Job ([weakThis, thisGeneration, file] (const std::function<bool()>& shouldAbort)
+    pool.addJob (new Job ([weakThis, thisGeneration, file, clipReader] (const std::function<bool()>& shouldAbort)
     {
         auto post = [weakThis] (auto fn)
         {
@@ -249,7 +277,8 @@ void TrackSession::startJob (int thisGeneration, juce::File file)
 
         // ---- Decode ---------------------------------------------------------
         AudioFileLoader::LoadedAudio decoded;
-        const auto result = AudioFileLoader::load (file, decoded, shouldAbort);
+        const auto result = clipReader ? clipReader (decoded, shouldAbort)
+                                       : AudioFileLoader::load (file, decoded, shouldAbort);
 
         if (shouldAbort())
             return;
@@ -278,7 +307,7 @@ void TrackSession::startJob (int thisGeneration, juce::File file)
         // ---- Analyse --------------------------------------------------------
         const auto mono = TrackAnalyzer::mixToMono (*loaded->audio);
         auto analysis = TrackAnalyzer::analyse (mono, loaded->sampleRate, shouldAbort);
-        auto tags = TagIO::read (file);
+        auto tags = clipReader ? TagIO::Tags{} : TagIO::read (file);
 
         if (shouldAbort())
             return;
@@ -1143,6 +1172,9 @@ juce::Result TrackSession::writeTagsToFile()
     if (! state.analysis.key.valid || getDisplayBpm() <= 0.0)
         return juce::Result::fail ("Q Stem couldn't detect both a BPM and a key for this track, so there's nothing reliable to write.");
 
+    if (state.isClip)
+        return juce::Result::fail ("This is a clip in your DAW, not a file: there's no original to tag (the stems are tagged).");
+
     const auto result = TagIO::write (state.file, getDisplayBpm(), state.analysis.key.key, keyNotation);
 
     if (result.wasOk())
@@ -1218,7 +1250,7 @@ void TrackSession::setPositionSeconds (double seconds)
 void TrackSession::updatePersistedState()
 {
     juce::ValueTree tree { sessionType };
-    tree.setProperty (propFile, state.file.getFullPathName(), nullptr);
+    tree.setProperty (propFile, state.isClip ? juce::String() : state.file.getFullPathName(), nullptr);
     tree.setProperty (propMultiplier, state.bpmMultiplier, nullptr);
     tree.setProperty (propNotation, keyNotation == TagIO::KeyNotation::camelot ? "camelot" : "standard", nullptr);
     tree.setProperty (propVolume, previewVolumeDb, nullptr);

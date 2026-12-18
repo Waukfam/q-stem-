@@ -37,11 +37,28 @@ void QStemProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         peak.store (0.0f);
 
     session.prepareToPlay (sampleRate, samplesPerBlock);
+
+   #if JucePlugin_Enable_ARA
+    prepareToPlayForARA (sampleRate, samplesPerBlock, getMainBusNumOutputChannels(), getProcessingPrecision());
+   #endif
 }
 
 void QStemProcessor::releaseResources()
 {
     session.releaseResources();
+   #if JucePlugin_Enable_ARA
+    releaseResourcesForARA();
+   #endif
+}
+
+double QStemProcessor::getTailLengthSeconds() const
+{
+   #if JucePlugin_Enable_ARA
+    double tail = 0.0;
+    if (getTailLengthSecondsForARA (tail))
+        return tail;
+   #endif
+    return 0.0;
 }
 
 bool QStemProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -68,6 +85,12 @@ void QStemProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     // pass stale memory to the host.
     for (auto ch = numInputs; ch < numOutputs; ++ch)
         buffer.clear (ch, 0, numSamples);
+
+   #if JucePlugin_Enable_ARA
+    // On a clip (ARA): the clip's original audio, straight from the DAW's file.
+    if (isBoundToARA())
+        processBlockForARA (buffer, isRealtime(), getPlayHead());
+   #endif
 
     // While the loaded track is previewing it replaces the incoming audio;
     // otherwise audio passes through untouched.

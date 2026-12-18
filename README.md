@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 3, workspace (v0.3.3: spectrogram view).**
+> **Current stage: Milestone 4, Q Stem on a clip in Studio One (v0.4.0: ARA).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -123,15 +123,24 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
-## Test checklist for v0.3.3
+## Test checklist for v0.4.0
 
-1. **Spectrogram view:** open a track. Top right of the track panel: **Waveform | Spectrogram**.
-   Spectrogram shows the track like RX: time across, frequency up (log, 20 Hz to 20 kHz, labels on
-   the left), level as colour (dark = quiet, purple, red, orange, yellow, white = loud).
-2. The **stem lanes** switch too: compare what each stem kept (vocals should be mostly 200 Hz to 8 kHz,
-   bass below ~250 Hz, and so on). Muted stems show dimmed.
-3. Click/drag on the spectrogram to move the playhead, as on the waveform.
-4. Q Stem remembers the view you picked.
+1. **Restore down (standalone):** the title bar now has minimise, **maximise / restore down** and
+   close. Double-clicking the title bar does the same as maximise.
+2. **Q Stem on a clip in Studio One 6 (ARA):**
+   - Install, then let Studio One rescan plug-ins (restart Studio One; if Q Stem's ARA option doesn't
+     show, Options → Locations → VST Plug-ins → *Reset Blacklist*, then restart).
+   - Right-click an audio event → **Audio → Edit with Q Stem** (like Melodyne). If that command isn't
+     there: drag the **Q Stem VST3** from the Browser → Effects onto the event (Event FX).
+   - Q Stem opens with that clip loaded straight from Studio One (no export). The clip keeps playing
+     its original audio on the timeline.
+   - BPM + key show as usual; **Separate**; drag the stems onto new tracks. Stem names carry the
+     clip's name, BPM and key (e.g. `Vocal Take - Vocals - 124 BPM - 8A`), and Studio One names the
+     dropped events after them.
+   - Select another clip in Studio One, then click **Load clip** to switch.
+   - Only the visible part of a trimmed clip is separated, so drop the stems at the clip's start and
+     they line up.
+3. As a normal insert (not on a clip) and as the standalone app, everything works as before.
 
 Why GPU stems were wrong before v0.2.6: see [docs/GPU-DIAGNOSIS.md](docs/GPU-DIAGNOSIS.md).
 

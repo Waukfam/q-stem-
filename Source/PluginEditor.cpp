@@ -49,14 +49,31 @@ namespace
 
 //==============================================================================
 QStemEditor::QStemEditor (QStemProcessor& p)
-    : AudioProcessorEditor (&p), processor (p), session (p.getSession()), queue (p.getQueue())
+    : AudioProcessorEditor (&p),
+     #if JucePlugin_Enable_ARA
+      AudioProcessorEditorARAExtension (&p),
+     #endif
+      processor (p), session (p.getSession()), queue (p.getQueue())
 {
     setLookAndFeel (&lookAndFeel);
     setTitle ("Q Stem");
 
     QStemLookAndFeel::makePrimary (openButton);
     openButton.setTooltip ("Open a WAV, AIFF, FLAC or MP3 file (or drag one onto this window)");
-    openButton.onClick = [this] { chooseTrack(); };
+    openButton.onClick = [this] { if (onClip()) loadClipFromDaw(); else chooseTrack(); };
+    if (onClip())
+    {
+        // On a clip in Studio One / Studio Pro: Q Stem works on that clip.
+        openButton.setButtonText ("Load clip");
+        openButton.setTooltip ("Load the clip selected in your DAW (Q Stem reads it directly: no export needed)");
+       #if JucePlugin_Enable_ARA
+        if (auto* view = getARAEditorView())
+            view->addListener (this);
+       #endif
+        if (session.getState().stage == TrackSession::Stage::empty)
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<QStemEditor> (this)]
+                                             { if (safe != nullptr) safe->loadClipFromDaw(); });
+    }
     addAndMakeVisible (openButton);
 
     compareButton.setTooltip ("Analyse a whole folder and compare with the BPM/key tags already in the files. "
@@ -140,7 +157,7 @@ QStemEditor::QStemEditor (QStemProcessor& p)
     setWantsKeyboardFocus (isStandalone());
 
     setResizable (true, true);
-    setResizeLimits (900, 800, 2400, 1600);
+    setResizeLimits (900, 800, 7680, 4320);   // up to an 8K screen, so maximise fills it
     setSize (defaultWidth, defaultHeight);
 
     refreshFromSession();
@@ -152,6 +169,10 @@ QStemEditor::~QStemEditor()
     stopTimer();
     session.removeChangeListener (this);
     session.getBatchCompare().removeChangeListener (this);
+   #if JucePlugin_Enable_ARA
+    if (auto* view = getARAEditorView())
+        view->removeListener (this);
+   #endif
     queue.removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
@@ -164,6 +185,133 @@ void QStemEditor::setViewMode (WaveformView::Mode mode, bool save)
     spectrogramViewButton.setToggleState (mode == WaveformView::Mode::spectrogram, juce::dontSendNotification);
     waveform.setMode (mode);
     stemsPanel.setViewMode (mode);
+}
+
+bool QStemEditor::onClip() const
+{
+   #if JucePlugin_Enable_ARA
+    return isARAEditorView() || processor.isOnClip();
+   #else
+    return false;
+   #endif
+}
+
+#if JucePlugin_Enable_ARA
+juce::ARAPlaybackRegion* QStemEditor::clipToLoad() const
+{
+    // 1. What's selected in the DAW
+    if (auto* view = getARAEditorView())
+    {
+        const auto& selected = view->getViewSelection().getPlaybackRegions<juce::ARAPlaybackRegion>();
+        if (! selected.empty())
+            return selected.front();
+    }
+    // 2. The clip(s) this instance plays
+    if (auto* renderer = processor.getPlaybackRenderer())
+    {
+        const auto& regions = renderer->getPlaybackRegions();
+        if (! regions.empty())
+            return regions.front();
+    }
+    return nullptr;
+}
+
+void QStemEditor::onNewSelection (const juce::ARAViewSelection& selection)
+{
+    // Don't switch clips under a running separation; just show what Load clip would do.
+    const auto& regions = selection.getPlaybackRegions<juce::ARAPlaybackRegion>();
+    if (regions.empty())
+        return;
+    const auto* region = regions.front();
+    const auto name = juce::String (juce::CharPointer_UTF8 (region->getAudioModification()->getAudioSource()->getName() != nullptr
+                                                                ? region->getAudioModification()->getAudioSource()->getName() : ""));
+    if (juce::String::toHexString ((juce::pointer_sized_int) region) != loadedClipKey)
+        showTransientStatus ("Selected in the DAW: " + (name.isNotEmpty() ? name : juce::String ("a clip")) + ". Click Load clip to open it.");
+}
+#endif
+
+void QStemEditor::loadClipFromDaw()
+{
+   #if JucePlugin_Enable_ARA
+    if (session.getSeparation().isRunning())
+    {
+        showTransientStatus ("Wait for the separation to finish (or cancel it) before loading another clip.");
+        return;
+    }
+
+    auto* region = clipToLoad();
+    if (region == nullptr)
+    {
+        showTransientStatus ("Select a clip in your DAW, then click Load clip.");
+        return;
+    }
+
+    auto* source = region->getAudioModification()->getAudioSource();
+    const auto sourceName = juce::String (juce::CharPointer_UTF8 (source->getName() != nullptr ? source->getName() : ""));
+    const auto regionName = juce::String (juce::CharPointer_UTF8 (region->getName() != nullptr ? region->getName() : ""));
+    auto name = (regionName.isNotEmpty() ? regionName : sourceName).trim();
+    for (const auto* ext : { ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a" })
+        if (name.endsWithIgnoreCase (ext))
+            name = name.dropLastCharacters ((int) std::strlen (ext));
+    if (name.isEmpty())
+        name = "Clip";
+
+    // The part of the source the clip shows on the timeline, so stems dropped
+    // at the clip's start line up with it.
+    const auto start = juce::jmax ((juce::int64) 0, (juce::int64) region->getStartInAudioModificationSamples());
+    const auto end = juce::jmin ((juce::int64) source->getSampleCount(), (juce::int64) region->getEndInAudioModificationSamples());
+    const auto sampleRate = source->getSampleRate();
+    const auto channels = (int) source->getChannelCount();
+    if (end <= start || sampleRate <= 0.0)
+    {
+        showTransientStatus ("That clip has no audio Q Stem can read.");
+        return;
+    }
+    if (end - start > (juce::int64) (sampleRate * 15.0 * 60.0))
+    {
+        showTransientStatus ("That clip is longer than 15 minutes, Q Stem's limit.");
+        return;
+    }
+
+    // The reader is made here (message thread) and only read on the loading thread.
+    // Deleted on the message thread too (it listens to the ARA source there).
+    std::shared_ptr<juce::ARAAudioSourceReader> reader (new juce::ARAAudioSourceReader (source), [] (juce::ARAAudioSourceReader* r)
+    {
+        if (juce::MessageManager::getInstanceWithoutCreating() != nullptr && ! juce::MessageManager::existsAndIsCurrentThread())
+            juce::MessageManager::callAsync ([r] { delete r; });
+        else
+            delete r;
+    });
+    loadedClipKey = juce::String::toHexString ((juce::pointer_sized_int) region);
+
+    session.loadClip (name, [reader, start, end, sampleRate, channels] (AudioFileLoader::LoadedAudio& out,
+                                                                        const std::function<bool()>& shouldAbort)
+    {
+        const auto length = (int) (end - start);
+        out.sampleRate = sampleRate;
+        out.sourceChannels = channels;
+        out.bitsPerSample = 32;
+        out.formatName = "Clip from your DAW (ARA)";
+        out.stereo.setSize (2, length);
+        out.stereo.clear();
+
+        constexpr int block = 1 << 16;
+        juce::AudioBuffer<float> chunk (juce::jlimit (1, 2, channels), block);
+        for (int done = 0; done < length; done += block)
+        {
+            if (shouldAbort())
+                return juce::Result::fail ("Cancelled.");
+            if (! reader->isValid())
+                return juce::Result::fail ("The DAW changed or removed the clip while Q Stem was reading it. Try again.");
+            const auto n = juce::jmin (block, length - done);
+            if (! reader->read (&chunk, 0, n, start + done, true, channels > 1))
+                return juce::Result::fail ("Couldn't read the clip's audio from the DAW. Try again.");
+            out.stereo.copyFrom (0, done, chunk, 0, 0, n);
+            out.stereo.copyFrom (1, done, chunk, channels > 1 ? 1 : 0, 0, n);
+        }
+        return juce::Result::ok();
+    });
+   #endif
 }
 
 bool QStemEditor::isStandalone() const

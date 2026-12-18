@@ -23,6 +23,10 @@
     TrackSession, so closing and reopening the window loses nothing.
 */
 class QStemEditor final : public juce::AudioProcessorEditor,
+                         #if JucePlugin_Enable_ARA
+                          public juce::AudioProcessorEditorARAExtension,
+                          private juce::ARAEditorView::Listener,
+                         #endif
                           public juce::FileDragAndDropTarget,
                           private juce::ChangeListener,
                           private juce::Timer
@@ -69,6 +73,16 @@ private:
     juce::TextButton waveformViewButton    { "Waveform" };
     juce::TextButton spectrogramViewButton { "Spectrogram" };
     void setViewMode (WaveformView::Mode, bool save);
+
+    // ---- On a clip in the DAW (ARA) -------------------------------------------
+    /** Loads the clip selected in the DAW (or the one this instance plays). */
+    void loadClipFromDaw();
+    bool onClip() const;
+   #if JucePlugin_Enable_ARA
+    void onNewSelection (const juce::ARAViewSelection&) override;
+    juce::ARAPlaybackRegion* clipToLoad() const;
+    juce::String loadedClipKey;                 // which region/source is loaded
+   #endif
     juce::TextButton cancelBatchButton { "Cancel" };
     juce::TextButton openReportButton  { "Open report" };
     // Batch separation (standalone)

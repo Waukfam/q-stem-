@@ -85,6 +85,9 @@ public:
             juce::LookAndFeel::getDefaultLookAndFeel().findColour (juce::ResizableWindow::backgroundColourId),
             std::make_unique<juce::StandalonePluginHolder> (appProperties.getUserSettings(), false, juce::String{}, nullptr,
                                                             juce::Array<juce::StandalonePluginHolder::PluginInOuts>{}, false));
+        // Minimise, maximise / restore down, close (JUCE's default has no maximise).
+        // Double-clicking the title bar does the same as the maximise button.
+        mainWindow->setTitleBarButtonsRequired (juce::DocumentWindow::allButtons, false);
         mainWindow->setVisible (true);
 
         openFile (audioFileFrom (commandLine));
