@@ -107,6 +107,19 @@ QStemEditor::QStemEditor (QStemProcessor& p)
     addChildComponent (openReportButton);
 
     waveform.onSeek = [this] (double seconds) { session.setPositionSeconds (seconds); };
+
+    for (auto* b : { &waveformViewButton, &spectrogramViewButton })
+    {
+        b->setClickingTogglesState (true);
+        b->setRadioGroupId (4201);
+        b->setConnectedEdges (b == &waveformViewButton ? juce::Button::ConnectedOnRight : juce::Button::ConnectedOnLeft);
+        addChildComponent (*b);
+    }
+    waveformViewButton.setTooltip ("Show the track and stems as waveforms");
+    spectrogramViewButton.setTooltip ("Show the track and stems as spectrograms (frequency up, time across, level as colour), like RX");
+    waveformViewButton.onClick    = [this] { if (waveformViewButton.getToggleState())    setViewMode (WaveformView::Mode::waveform, true); };
+    spectrogramViewButton.onClick = [this] { if (spectrogramViewButton.getToggleState()) setViewMode (WaveformView::Mode::spectrogram, true); };
+    setViewMode (WaveformView::getSavedMode(), false);
     addChildComponent (waveform);
     addAndMakeVisible (leftMeter);
     addAndMakeVisible (rightMeter);
@@ -143,6 +156,16 @@ QStemEditor::~QStemEditor()
     setLookAndFeel (nullptr);
 }
 
+void QStemEditor::setViewMode (WaveformView::Mode mode, bool save)
+{
+    if (save)
+        WaveformView::saveMode (mode);
+    waveformViewButton.setToggleState (mode == WaveformView::Mode::waveform, juce::dontSendNotification);
+    spectrogramViewButton.setToggleState (mode == WaveformView::Mode::spectrogram, juce::dontSendNotification);
+    waveform.setMode (mode);
+    stemsPanel.setViewMode (mode);
+}
+
 bool QStemEditor::isStandalone() const
 {
     return processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone;
@@ -160,6 +183,8 @@ void QStemEditor::refreshFromSession()
     const auto hasAudio = state.overview != nullptr;
 
     waveform.setVisible (hasAudio);
+    waveformViewButton.setVisible (hasAudio);
+    spectrogramViewButton.setVisible (hasAudio);
     waveform.setOverview (state.overview, state.lengthSeconds);
     playButton.setEnabled (hasAudio);
 
@@ -635,7 +660,7 @@ void QStemEditor::paint (juce::Graphics& g)
     else
     {
         // File name + format line
-        auto info = trackInfoArea;
+        auto info = trackInfoArea.withTrimmedRight (waveformViewButton.isVisible() ? 220 : 0);
         g.setColour (textPrimary);
         g.setFont (font (17.0f, true));
         g.drawText (state.file.getFileNameWithoutExtension(), info.removeFromTop (24), juce::Justification::centredLeft, true);
@@ -759,6 +784,11 @@ void QStemEditor::resized()
     trackArea = area;
     auto inner = trackArea.reduced (16, 12);
     trackInfoArea = inner.removeFromTop (44);
+    {
+        auto viewButtons = trackInfoArea.withTrimmedTop (8).withTrimmedBottom (8);
+        spectrogramViewButton.setBounds (viewButtons.removeFromRight (110));
+        waveformViewButton.setBounds (viewButtons.removeFromRight (90));
+    }
     inner.removeFromTop (6);
 
     transportArea = inner.removeFromBottom (36);

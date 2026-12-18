@@ -65,6 +65,10 @@ private:
     juce::TextButton openButton    { "Open track..." };
     juce::TextButton compareButton { "Compare folder..." };
     juce::TextButton playButton    { "Play" };
+    // View: waveform or RX-style spectrogram (main track + stem lanes)
+    juce::TextButton waveformViewButton    { "Waveform" };
+    juce::TextButton spectrogramViewButton { "Spectrogram" };
+    void setViewMode (WaveformView::Mode, bool save);
     juce::TextButton cancelBatchButton { "Cancel" };
     juce::TextButton openReportButton  { "Open report" };
     // Batch separation (standalone)

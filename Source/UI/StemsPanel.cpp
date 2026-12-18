@@ -531,6 +531,12 @@ void StemsPanel::resized()
 }
 
 //==============================================================================
+void StemsPanel::setViewMode (WaveformView::Mode mode)
+{
+    for (auto& lane : lanes)
+        lane.wave.setMode (mode);
+}
+
 void StemsPanel::updateMeters()
 {
     for (auto& lane : lanes)

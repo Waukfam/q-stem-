@@ -5,6 +5,7 @@
 #include "IO/AudioFileLoader.h"
 #include "IO/TagIO.h"
 #include "Engine/BatchCompare.h"
+#include "Analysis/Spectrogram.h"
 #include "Engine/PreviewSource.h"
 #include "Separation/StemSeparator.h"
 
@@ -35,6 +36,7 @@ public:
     struct Overview
     {
         std::vector<float> minValues, maxValues;   // per bucket, -1..1
+        std::shared_ptr<const Spectrogram> spectrogram;   // for the spectrogram view
     };
 
     struct State
