@@ -191,6 +191,7 @@ void QStemEditor::timerCallback()
 {
     leftMeter.setLevel (processor.takePeakLevel (0));
     rightMeter.setLevel (processor.takePeakLevel (1));
+    stemsPanel.updateMeters();
 
     const auto playing = session.isPlaying();
     playButton.setButtonText (playing ? "Pause" : "Play");

@@ -245,8 +245,33 @@ StemsPanel::StemsPanel (TrackSession& s) : session (s)
                                                     "Drag the " + lane.title + " stem into a Studio Pro track or a folder");
         lane.handle->setTooltip (lane.handle->getHelpText());
 
+        // Volume: preview only (the saved files never change). -60 dB = silent.
+        lane.volume.setRange (TrackSession::minStemDb, TrackSession::maxStemDb, 0.1);
+        lane.volume.setSkewFactorFromMidPoint (-12.0);
+        lane.volume.setValue (0.0, juce::dontSendNotification);
+        lane.volume.setDoubleClickReturnValue (true, 0.0);
+        lane.volume.setColour (juce::Slider::trackColourId, lane.colour.withAlpha (0.8f));
+        lane.volume.setTitle (lane.title + " volume");
+        lane.volume.setTooltip (lane.title + " volume in the preview (-inf to +6 dB). Double-click: back to 0 dB. "
+                                "The saved stem files are not changed.");
+        lane.volume.textFromValueFunction = [] (double db)
+        {
+            return db <= TrackSession::minStemDb ? juce::String ("-inf dB")
+                                                 : (db > 0.05 ? "+" : "") + juce::String (db, 1) + " dB";
+        };
+        lane.volume.onValueChange = [this, &lane]
+        {
+            if (const auto index = sessionIndexOf (lane); index >= 0)
+                session.setStemGainDb (index, lane.volume.getValue());
+            repaint (lane.volumeTextArea);
+        };
+        lane.meter.setCompact (true);
+        lane.meter.setTitle (lane.title + " level");
+
         addAndMakeVisible (lane.mute);
         addAndMakeVisible (lane.solo);
+        addAndMakeVisible (lane.volume);
+        addAndMakeVisible (lane.meter);
         addChildComponent (lane.wave);
         addAndMakeVisible (*lane.handle);
     }
@@ -292,6 +317,9 @@ void StemsPanel::refresh()
         lane.mute.setEnabled (available);
         lane.solo.setEnabled (available);
         lane.mute.setToggleState (available && session.isStemMuted (index), juce::dontSendNotification);
+        lane.volume.setEnabled (available);
+        lane.volume.setValue (available ? session.getStemGainDb (index) : 0.0, juce::dontSendNotification);
+        lane.meter.setEnabled (available);
         lane.solo.setToggleState (available && session.isStemSoloed (index), juce::dontSendNotification);
 
         lane.handle->setEnabled (available);
@@ -432,6 +460,13 @@ void StemsPanel::paint (juce::Graphics& g)
             g.setColour (panelRaised.withAlpha (0.6f));
             g.fillRoundedRectangle (lane.wave.getBounds().toFloat(), 4.0f);
         }
+
+        // Volume readout next to the fader
+        const auto db = lane.volume.getValue();
+        g.setColour (! lane.volume.isEnabled() ? textSecondary.withAlpha (0.5f)
+                     : std::abs (db) > 0.05 ? textPrimary : textSecondary);
+        g.setFont (font (13.0f, false));
+        g.drawText (lane.volume.textFromValueFunction (db), lane.volumeTextArea, juce::Justification::centred);
     }
 }
 
@@ -485,11 +520,26 @@ void StemsPanel::resized()
         row.removeFromLeft (10);
         lane.handle->setBounds (row.removeFromRight (handleWidth + 20).withSizeKeepingCentre (handleWidth + 20, juce::jmin (30, row.getHeight())));
         row.removeFromRight (10);
+        // Volume strip: fader, dB readout, level meter
+        lane.meter.setBounds (row.removeFromRight (70).withSizeKeepingCentre (70, juce::jmin (10, row.getHeight())));
+        row.removeFromRight (6);
+        lane.volumeTextArea = row.removeFromRight (54);
+        lane.volume.setBounds (row.removeFromRight (112).withSizeKeepingCentre (112, juce::jmin (24, row.getHeight())));
+        row.removeFromRight (10);
         lane.wave.setBounds (row);
     }
 }
 
 //==============================================================================
+void StemsPanel::updateMeters()
+{
+    for (auto& lane : lanes)
+    {
+        const auto index = sessionIndexOf (lane);
+        lane.meter.setLevel (index >= 0 ? session.takeStemPeak (index) : 0.0f);
+    }
+}
+
 void StemsPanel::showOptionsMenu()
 {
     using namespace SeparationSafety;

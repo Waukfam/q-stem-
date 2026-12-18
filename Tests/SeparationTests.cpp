@@ -444,6 +444,33 @@ public:
                 maxStep = juce::jmax (maxStep, std::abs (out.getSample (0, i) - out.getSample (0, i - 1)));
             expectLessThan (maxStep, 0.01f);
 
+            beginTest ("Stem volumes and meters");
+            {
+                std::array<float, PreviewSource::maxStems> gains {}, meters {};
+                gains[0] = 2.0f;  gains[1] = 0.5f;  gains[2] = 0.0f;   // +6 dB, -6 dB, -inf
+                meters = gains;
+                source.setGains (false, gains, meters);
+                render (source);                                        // ramp to the new gains
+                expectWithinAbsoluteError (render (source), 0.1f * 2.0f + 0.2f * 0.5f, 1.0e-5f);
+                source.takeStemPeak (0); source.takeStemPeak (1); source.takeStemPeak (2);
+                render (source);
+                expectWithinAbsoluteError (source.takeStemPeak (0), 0.2f, 1.0e-5f);
+                expectWithinAbsoluteError (source.takeStemPeak (1), 0.1f, 1.0e-5f);
+                expectWithinAbsoluteError (source.takeStemPeak (2), 0.0f, 1.0e-6f);
+                expectEquals (source.takeStemPeak (0), 0.0f, "peak is reset after reading");
+
+                // Original playing (untouched stems): meters still show the stems at unity.
+                gains.fill (0.0f);
+                meters.fill (1.0f);
+                source.setGains (true, gains, meters);
+                render (source);
+                expectWithinAbsoluteError (render (source), 0.5f, 1.0e-5f);
+                expectWithinAbsoluteError (source.takeStemPeak (2), 0.3f, 1.0e-5f);
+
+                source.setAudible (false, audible);   // back to "stem 2 only" for the next test
+                render (source);
+            }
+
             beginTest ("Preview stops cleanly at the end of the track");
             juce::AudioBuffer<float> tail (2, 256);
             tail.clear();

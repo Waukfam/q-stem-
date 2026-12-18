@@ -139,6 +139,14 @@ public:
     bool isStemMuted (int index) const noexcept;
     bool isStemSoloed (int index) const noexcept;
 
+    /** Preview: per-stem volume in dB (minStemDb = silent). Preview only: the
+        saved stem files are never changed. Back to 0 dB for every new track. */
+    static constexpr double minStemDb = -60.0, maxStemDb = 6.0;
+    void setStemGainDb (int index, double db);
+    double getStemGainDb (int index) const noexcept;
+    /** Peak level of stem i since the last call (linear, after its volume). */
+    float takeStemPeak (int index) noexcept;
+
     //==========================================================================
     // Preview playback
     void prepareToPlay (double sampleRate, int blockSize);
@@ -210,6 +218,7 @@ private:
     Separation separation;
     std::shared_ptr<const PreviewSource::StemAudio> stemAudio;
     std::array<bool, PreviewSource::maxStems> stemMuted {}, stemSoloed {};
+    std::array<double, PreviewSource::maxStems> stemGainDb {};
     std::shared_ptr<OnnxEngine> engine;
     int engineSettingsKey = -1;   // processor + threads 'engine' was created for
     // Set once the GPU engine's results have been checked against the CPU.

@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Engine/TrackSession.h"
 #include "WaveformView.h"
+#include "LevelMeter.h"
 
 /**
     The Stems panel (Milestone 2):
@@ -23,6 +24,8 @@ public:
 
     /** Mirror the session (call on every session change). */
     void refresh();
+    /** Feeds the stem meters (call ~30 times a second). */
+    void updateMeters();
     void setPlayheadSeconds (double seconds);
 
     void paint (juce::Graphics&) override;
@@ -54,6 +57,9 @@ private:
         juce::Colour colour;
         juce::TextButton mute { "M" }, solo { "S" };
         WaveformView wave;
+        juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
+        LevelMeter meter { {} };
+        juce::Rectangle<int> volumeTextArea;
         std::unique_ptr<DragHandle> handle;
         juce::Rectangle<int> labelArea;
     };

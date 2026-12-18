@@ -31,8 +31,18 @@ public:
     /** Stems must be the same length as the mix. nullptr removes them. */
     void setStems (std::shared_ptr<const StemAudio> stems);
 
-    /** mixAudible: play the original. stemAudible[i]: include stem i. */
+    /** mixAudible: play the original. stemAudible[i]: include stem i (at unity). */
     void setAudible (bool mixAudible, const std::array<bool, maxStems>& stemAudible);
+
+    /** mixAudible: play the original. stemGains[i]: linear gain of stem i in
+        the stem mix (0 = silent). meterGains[i]: the gain the stem's meter
+        shows it at, so the meters read the stems even while the untouched
+        original plays. */
+    void setGains (bool mixAudible, const std::array<float, maxStems>& stemGains,
+                   const std::array<float, maxStems>& meterGains);
+
+    /** Peak of stem i since the last call (linear, after its meter gain). Any thread. */
+    float takeStemPeak (int index) noexcept;
 
     //==========================================================================
     void prepareToPlay (int, double) override {}
@@ -52,7 +62,9 @@ private:
     std::shared_ptr<const StemAudio> stems;
 
     std::atomic<bool> mixTarget { true };
-    std::array<std::atomic<bool>, maxStems> stemTargets {};
+    std::array<std::atomic<float>, maxStems> stemTargets {};
+    std::array<std::atomic<float>, maxStems> meterTargets {};
+    std::array<std::atomic<float>, maxStems> stemPeaks {};
 
     // Audio thread only: the gains reached at the end of the previous block.
     float mixGain = 1.0f;
