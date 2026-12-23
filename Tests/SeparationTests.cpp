@@ -1140,13 +1140,28 @@ public:
 
         beginTest ("Store: find / replace / remove");
         ClipStemsStore store;
+        struct Counter final : ClipStemsStore::Listener
+        {
+            int calls = 0;
+            std::string last;
+            void clipStemsChanged (const std::string& id) override { ++calls; last = id; }
+        } counter;
+        store.addListener (&counter);
         {
             store.set ("clip-A", std::make_shared<ClipStems> (clip));
             expect (store.find ("clip-A") != nullptr);
             expect (store.find ("clip-B") == nullptr);
             store.remove ("clip-A");
             expect (store.find ("clip-A") == nullptr);
+            store.noteRestoreFailure ("clip-C", "Vocals", "missing file");
+            expectEquals (counter.calls, 3, "editors hear about set, remove and failed restores");
+            expectEquals (juce::String (counter.last), juce::String ("clip-C"));
+            expect (store.restoreFailure ("clip-C").contains ("missing file"));
+            store.set ("clip-C", std::make_shared<ClipStems> (clip));
+            expect (store.restoreFailure ("clip-C").isEmpty(), "a later send clears the failure");
+            store.remove ("clip-C");
         }
+        store.removeListener (&counter);
 
         beginTest ("Song archive: written, read back, stems reloaded from files (and turned back up)");
         {

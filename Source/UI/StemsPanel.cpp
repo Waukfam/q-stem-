@@ -545,7 +545,10 @@ void StemsPanel::resized()
 //==============================================================================
 void StemsPanel::setClipLabel (const juce::String& whatTheClipPlays)
 {
-    clipButton.setButtonText ("Clip plays: " + whatTheClipPlays + juce::String::fromUTF8 (" \xe2\x96\xbe"));
+    const auto text = "Clip plays: " + whatTheClipPlays + juce::String::fromUTF8 (" \xe2\x96\xbe");
+    if (text == clipButton.getButtonText())
+        return;
+    clipButton.setButtonText (text);
     resized();
 }
 

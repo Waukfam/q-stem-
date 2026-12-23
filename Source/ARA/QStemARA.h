@@ -57,6 +57,7 @@ namespace QStemARA
 
         /** What each clip plays when it's not its original audio. */
         ClipStemsStore& getClipStems() noexcept     { return *clipStems; }
+        std::shared_ptr<ClipStemsStore> getClipStemsShared() const noexcept   { return clipStems; }
 
         /** Set (or with null: clear) what a clip plays; tells the DAW to redraw / re-render. */
         void setClipStems (juce::ARAAudioModification*, std::shared_ptr<const ClipStems>);

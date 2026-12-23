@@ -74,6 +74,12 @@ QStemEditor::QStemEditor (QStemProcessor& p)
         if (auto* view = getARAEditorView())
             view->addListener (this);
         stemsPanel.onClipChoice = [this] (StemsPanel::ClipChoice choice) { sendToClip (choice); };
+        // A reopened song rebuilds its clips' stems in the background: hear about it.
+        if (auto* dc = documentController())
+        {
+            watchedStore = dc->getClipStemsShared();
+            watchedStore->addListener (this);
+        }
        #endif
         if (session.getState().stage == TrackSession::Stage::empty)
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<QStemEditor> (this)]
@@ -85,6 +91,7 @@ QStemEditor::QStemEditor (QStemProcessor& p)
                               "Saves a report to your Desktop. Files are not changed.");
     compareButton.onClick = [this] { chooseFolderToCompare(); };
     addAndMakeVisible (compareButton);
+    compareButton.setVisible (! onClip());   // folder tools belong to the app, not a clip
 
     playButton.setTooltip (isStandalone() ? "Play / pause the track (Space)" : "Play / pause the track through this plugin's output");
     playButton.onClick = [this] { togglePlayback(); };
@@ -180,6 +187,8 @@ QStemEditor::~QStemEditor()
    #if JucePlugin_Enable_ARA
     if (auto* view = getARAEditorView())
         view->removeListener (this);
+    if (watchedStore != nullptr)
+        watchedStore->removeListener (this);
    #endif
     queue.removeChangeListener (this);
     setLookAndFeel (nullptr);
@@ -267,9 +276,11 @@ void QStemEditor::adoptClipStemsIfAny()
     const auto& sep = session.getSeparation();
     if (! state.isClip || (state.stage != TrackSession::Stage::analysing && state.stage != TrackSession::Stage::ready))
         return;   // not loaded yet
-    adoptAfterLoad = false;
     if (sep.hasStems() || sep.isRunning())
+    {
+        adoptAfterLoad = false;   // separated (or separating) by hand: nothing to adopt
         return;
+    }
 
     auto* dc = documentController();
     if (dc == nullptr || loadedModificationID.empty())
@@ -285,6 +296,7 @@ void QStemEditor::adoptClipStemsIfAny()
             for (const auto& f : saved->files)
                 files.add (juce::File (f));
             const juce::StringArray names { "drums", "bass", "other", "vocals" };
+            adoptAfterLoad = false;
             session.adoptStems (saved->stems, names, files, saved->loweredDb, saved->gains);
             SeparationSafety::clipLog ("Editor: showing the clip's saved stems (" + saved->label + ")");
             showTransientStatus ("This clip plays: " + saved->label + " (from the song). Its stems are loaded.");
@@ -292,9 +304,22 @@ void QStemEditor::adoptClipStemsIfAny()
         return;
     }
 
+    // Not there (yet): a reopened song may still be loading its stem files; we
+    // stay ready and adopt when clipStemsChanged() says they've arrived.
     if (const auto failure = dc->getClipStems().restoreFailure (loadedModificationID); failure.isNotEmpty())
+    {
+        adoptAfterLoad = false;
         showTransientStatus ("When the song was saved, this clip played stems, but " + failure.fromFirstOccurrenceOf ("\" ", false, false)
                              + ". It plays its original audio: separate it again and send it to the clip.");
+    }
+}
+
+void QStemEditor::clipStemsChanged (const std::string& modificationID)
+{
+    if (modificationID != loadedModificationID)
+        return;
+    adoptClipStemsIfAny();
+    refreshClipLabel();
 }
 
 void QStemEditor::refreshClipLabel()
@@ -606,6 +631,24 @@ void QStemEditor::timerCallback()
     leftMeter.setLevel (processor.takePeakLevel (0));
     rightMeter.setLevel (processor.takePeakLevel (1));
     stemsPanel.updateMeters();
+
+   #if JucePlugin_Enable_ARA
+    // When a song opens with Q Stem's window already open, the window can be
+    // up before ARA is fully connected or the song's stems have loaded. Check
+    // about once a second until it's all in place.
+    if (onClip() && ++clipCheckTicks >= 30)
+    {
+        clipCheckTicks = 0;
+        if (watchedStore == nullptr)
+            if (auto* dc = documentController())
+            {
+                watchedStore = dc->getClipStemsShared();
+                watchedStore->addListener (this);
+            }
+        adoptClipStemsIfAny();
+        refreshClipLabel();
+    }
+   #endif
 
     const auto playing = session.isPlaying();
     playButton.setButtonText (playing ? "Pause" : "Play");

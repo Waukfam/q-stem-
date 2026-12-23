@@ -27,6 +27,7 @@ class QStemEditor final : public juce::AudioProcessorEditor,
                          #if JucePlugin_Enable_ARA
                           public juce::AudioProcessorEditorARAExtension,
                           private juce::ARAEditorView::Listener,
+                          private ClipStemsStore::Listener,
                          #endif
                           public juce::FileDragAndDropTarget,
                           private juce::ChangeListener,
@@ -92,7 +93,10 @@ private:
     void sendToClip (StemsPanel::ClipChoice);
     void refreshClipLabel();
     void adoptClipStemsIfAny();      // after loading a clip that the song says plays stems
+    void clipStemsChanged (const std::string& modificationID) override;
+    std::shared_ptr<ClipStemsStore> watchedStore;   // kept alive while we listen
     bool adoptAfterLoad = false;
+    int clipCheckTicks = 0;
     juce::int64 loadedClipLength = 0;
     /** MP3 stems can't rebuild a clip when the song reopens: write lossless copies for it. */
     void writeLosslessCopiesForSong();
