@@ -37,8 +37,11 @@ namespace StemSeparator
 
     /** Quick / Standard / High run the standard HTDemucs model. Fine-tuned
         runs HTDemucs-FT: four specialist models, one per stem (each run
-        separately, keeping only its own stem), cleaner but ~4x the work. */
-    enum class Quality { quick, standard, high, fineTuned };
+        separately, keeping only its own stem), cleaner but ~4x the work.
+        Best takes the vocals from the Mel-Band RoFormer vocal model
+        (RoformerSeparator) and runs the drums, bass and other specialists on
+        what's left (the track minus those vocals). */
+    enum class Quality { quick, standard, high, fineTuned, best };
 
     /** The four HTDemucs-FT specialist model files, in Demucs source order. */
     juce::StringArray fineTunedModelFiles();

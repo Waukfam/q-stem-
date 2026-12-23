@@ -3,6 +3,7 @@
 #include "Theme.h"
 #include "Separation/SeparationSafety.h"
 #include "Separation/StemSeparator.h"
+#include "Separation/RoformerSeparator.h"
 #include "IO/StemExporter.h"
 
 using namespace QStemTheme;
@@ -599,6 +600,8 @@ void StemsPanel::showOptionsMenu()
     juce::PopupMenu menu;
     const auto quality = getQuality();
     menu.addSectionHeader ("Separation quality");
+    menu.addItem (105, "Best: RoFormer vocals + fine-tuned drums/bass/other, cleanest vocals (GPU recommended, slowest)",
+                  StemSeparator::fineTunedModelsInstalled() && RoformerSeparator::modelInstalled(), quality == 4);
     menu.addItem (104, "Fine-tuned: 4 specialist models, cleanest stems (default), ~4x the time",
                   StemSeparator::fineTunedModelsInstalled(), quality == 3);
     menu.addItem (102, "Standard: one model, fastest good result", true, quality == 1);
@@ -666,7 +669,7 @@ void StemsPanel::showOptionsMenu()
             return;
 
         auto exportChanged = false;
-        if (id >= 101 && id <= 104)       setQuality (id - 101);
+        if (id >= 101 && id <= 105)       setQuality (id - 101);
         else if (id >= 216 && id <= 232) { setExportBits (id - 200); exportChanged = true; }
         else if (id >= 300 && id <= 302) { setDither (id - 300); exportChanged = true; }
         else if (id >= 400 && id <= 402)  setSetting ("gentleLevel", juce::String (id - 400));

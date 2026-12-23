@@ -1,6 +1,7 @@
 #include "TrackSession.h"
 #include "IO/StemExporter.h"
 #include "Separation/OnnxEngine.h"
+#include "Separation/RoformerSeparator.h"
 #include "Separation/SeparationSafety.h"
 #include "Separation/GpuPowerCap.h"
 
@@ -390,9 +391,13 @@ void TrackSession::startSeparation()
     const auto gentleLevel = juce::jlimit (0, 2, SeparationSafety::getSetting ("gentleLevel", "0").getIntValue());
 
     auto quality = (StemSeparator::Quality) SeparationSafety::getQuality();
-    if (quality == StemSeparator::Quality::fineTuned && ! StemSeparator::fineTunedModelsInstalled())
+    if (quality == StemSeparator::Quality::best && ! RoformerSeparator::modelInstalled())
+        quality = StemSeparator::Quality::fineTuned;  // e.g. a build without the vocal model
+    if ((quality == StemSeparator::Quality::fineTuned || quality == StemSeparator::Quality::best)
+        && ! StemSeparator::fineTunedModelsInstalled())
         quality = StemSeparator::Quality::standard;   // e.g. a build without the specialist models
     const auto fineTuned = quality == StemSeparator::Quality::fineTuned;
+    const auto best = quality == StemSeparator::Quality::best;
     auto separatorOptions = StemSeparator::Options::forQuality (quality);
     separatorOptions.helperThreads = SeparationSafety::helperThreads (processor);
     // Gentle: a short rest after each segment. The power limit is what keeps
@@ -445,7 +450,8 @@ void TrackSession::startSeparation()
         const juce::String modeName = processor == Processor::gpu ? "GPU (fast)"
                                     : gentle ? "GPU (gentle, level " + juce::String (gentleLevel) + ")"
                                     : processor == Processor::cpuLight ? "CPU (light)" : "CPU (full)";
-        const juce::String qualityName = fineTuned ? "Fine-tuned (4 specialist models)"
+        const juce::String qualityName = best ? "Best (RoFormer vocals + 3 fine-tuned models)"
+                                       : fineTuned ? "Fine-tuned (4 specialist models)"
                                        : separatorOptions.shifts > 0 ? "High" : (separatorOptions.overlap < 0.2 ? "Quick" : "Standard");
 
         beginLog (track.getFileName() + " on " + modeName + ", " + qualityName + " quality, Q Stem " + juce::String (JucePlugin_VersionString));
@@ -727,27 +733,20 @@ void TrackSession::startSeparation()
         };
 
         auto separated = juce::Result::ok();
-        if (! fineTuned)
-        {
-            separated = StemSeparator::separate (*runEngine, *mix, sampleRate, stems, reportProgress, shouldAbort, opts);
-        }
-        else
-        {
-            // HTDemucs-FT: four specialists, one per stem, run one after the
-            // other on the same processor (and GPU settings) as the checked
-            // engine. Only one is in memory at a time.
-            auto specialistOptions = runEngine->getLoadOptions();
-            specialistOptions.log = [] (const juce::String& line) { log ("    " + line); };
-            const auto files = StemSeparator::fineTunedModelFiles();
-            stems.sampleRate = sampleRate;
 
-            for (int m = 0; m < files.size() && separated.wasOk(); ++m)
+        // HTDemucs-FT specialists, one per stem, run one after the other on the
+        // same processor (and GPU settings) as the checked engine, on 'input'.
+        // Only one is in memory at a time. progress goes from 'from' to 'to'.
+        auto specialistOptions = runEngine->getLoadOptions();
+        specialistOptions.log = [] (const juce::String& line) { log ("    " + line); };
+
+        auto runSpecialists = [&] (const juce::StringArray& files, const juce::AudioBuffer<float>& input,
+                                   float from, float to) -> juce::Result
+        {
+            for (int m = 0; m < files.size(); ++m)
             {
                 if (shouldAbort())
-                {
-                    separated = juce::Result::fail ("Cancelled.");
-                    break;
-                }
+                    return juce::Result::fail ("Cancelled.");
 
                 log ("Model " + juce::String (m + 1) + "/" + juce::String (files.size()) + ": " + files[m]);
                 auto specialist = std::make_shared<OnnxEngine>();
@@ -764,7 +763,7 @@ void TrackSession::startSeparation()
                     StemSeparator::Probe probe;
                     double difference = 1.0e9;
                     auto checked = cpuCheck->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (files[m]), cpuOptions);
-                    if (checked.wasOk()) checked = probe.prepare (*cpuCheck, *mix, sampleRate);
+                    if (checked.wasOk()) checked = probe.prepare (*cpuCheck, input, sampleRate);
                     if (checked.wasOk()) checked = probe.reference (*cpuCheck);
                     if (checked.wasOk()) checked = probe.check (*specialist, difference);
                     if (checked.wasOk())
@@ -779,10 +778,8 @@ void TrackSession::startSeparation()
                 if (loaded.failed())
                 {
                     if (! specialistOptions.preferGpu)
-                    {
-                        separated = loaded;
-                        break;
-                    }
+                        return loaded;
+
                     // GPU trouble with the specialists: finish on the CPU (safe, slower).
                     log ("    Fine-tuned models can't use the GPU (" + loaded.getErrorMessage() + "): using the CPU for them.");
                     fallBackToCpu (nullptr, "fine-tuned models: " + loaded.getErrorMessage());
@@ -792,19 +789,13 @@ void TrackSession::startSeparation()
                     specialistOptions.log = [] (const juce::String& line) { log ("    " + line); };
                     specialist = std::make_shared<OnnxEngine>();
                     if (auto r = specialist->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (files[m]), specialistOptions); r.failed())
-                    {
-                        separated = r;
-                        break;
-                    }
+                        return r;
                 }
 
                 const auto& info = specialist->getModelInfo();
                 const auto index = info.sources.indexOf (info.onlySource);
                 if (info.onlySource.isEmpty() || index < 0)
-                {
-                    separated = juce::Result::fail (files[m] + " isn't a fine-tuned specialist model (reinstall Q Stem).");
-                    break;
-                }
+                    return juce::Result::fail (files[m] + " isn't a fine-tuned specialist model (reinstall Q Stem).");
 
                 auto modelOptions = opts;
                 modelOptions.onlySource = index;
@@ -817,14 +808,134 @@ void TrackSession::startSeparation()
 
                 StemSeparator::Stems one;
                 const auto count = (float) files.size();
-                separated = StemSeparator::separate (*specialist, *mix, sampleRate, one,
-                                                     [&, m, count] (float p) { reportProgress (((float) m + p) / count); },
-                                                     shouldAbort, modelOptions);
+                const auto ran = StemSeparator::separate (*specialist, input, sampleRate, one,
+                                                          [&, m, count] (float p) { reportProgress (from + (to - from) * ((float) m + p) / count); },
+                                                          shouldAbort, modelOptions);
+                if (ran.failed())
+                    return ran;
+
+                stems.names.add (one.names[0]);
+                stems.audio.push_back (std::move (one.audio[0]));
+                stems.segments += one.segments;
+            }
+            return juce::Result::ok();
+        };
+
+        if (! fineTuned && ! best)
+        {
+            separated = StemSeparator::separate (*runEngine, *mix, sampleRate, stems, reportProgress, shouldAbort, opts);
+        }
+        else if (fineTuned)
+        {
+            stems.sampleRate = sampleRate;
+            separated = runSpecialists (StemSeparator::fineTunedModelFiles(), *mix, 0.0f, 1.0f);
+            stems.processingSeconds = (juce::Time::getMillisecondCounterHiRes() - separationStarted) / 1000.0;
+        }
+        else
+        {
+            // ---- Best: vocals from the Mel-Band RoFormer model, then the
+            // drums / bass / other specialists on the track minus those vocals
+            // (cleaner instrument stems: no vocal left in them to confuse the models).
+            stems.sampleRate = sampleRate;
+            constexpr float vocalShare = 0.55f;   // of the progress bar (roughly its share of the time)
+
+            log ("Vocals: " + RoformerSeparator::modelFileName());
+            auto roformerOptions = runEngine->getLoadOptions();
+            roformerOptions.log = [] (const juce::String& line) { log ("    " + line); };
+            auto roformer = std::make_shared<OnnxEngine>();
+            auto loaded = roformer->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (RoformerSeparator::modelFileName()), roformerOptions);
+            if (loaded.wasOk() && ! roformer->getModelInfo().isRoformer())
+                loaded = juce::Result::fail (RoformerSeparator::modelFileName() + " isn't the RoFormer vocal model (reinstall Q Stem).");
+
+            // GPU: check the vocal model against the CPU once per card + driver + Q Stem
+            // version + GPU setting (one 8 s chunk on the CPU: about a minute on an older PC),
+            // and remember the answer.
+            if (loaded.wasOk() && roformer->isUsingGpu())
+            {
+                const auto checkKey = primaryGpu() + " | Q Stem " + juce::String (JucePlugin_VersionString)
+                                    + " | " + getSetting ("gpuSetting");
+                const auto known = getSetting ("roformerGpuFor") == checkKey ? getSetting ("roformerGpu") : juce::String();
+                if (known == "wrong")
+                {
+                    loaded = juce::Result::fail ("it gave wrong results on this card and driver earlier");
+                }
+                else if (known != "ok")
+                {
+                    log ("    One-time check of the vocal model on the GPU against the CPU (about a minute)...");
+                    auto cpuCheck = std::make_shared<OnnxEngine>();
+                    OnnxEngine::Options cpuOptions;
+                    cpuOptions.cpuThreads = fullCpuThreads;
+                    RoformerSeparator::Probe probe;
+                    double difference = 1.0e9;
+                    auto checked = cpuCheck->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (RoformerSeparator::modelFileName()), cpuOptions);
+                    if (checked.wasOk()) checked = probe.prepare (*cpuCheck, *mix, sampleRate);
+                    if (checked.wasOk()) checked = probe.reference (*cpuCheck);
+                    cpuCheck.reset();   // free its memory before the GPU run
+                    if (checked.wasOk()) checked = probe.check (*roformer, difference);
+                    if (checked.wasOk())
+                    {
+                        const auto good = difference <= 0.02;
+                        log ("    GPU vs CPU difference: " + juce::String (difference * 100.0, 5) + "% of full scale -> "
+                             + (good ? "correct" : "WRONG"));
+                        setSetting ("roformerGpuFor", checkKey);
+                        setSetting ("roformerGpu", good ? "ok" : "wrong");
+                        if (! good)
+                            loaded = juce::Result::fail ("wrong results on the GPU");
+                    }
+                    else
+                    {
+                        loaded = checked;
+                    }
+                }
+            }
+
+            if (loaded.failed() && roformerOptions.preferGpu && ! shouldAbort())
+            {
+                // Vocal model only: the CPU (slow), while the instrument models keep the GPU.
+                log ("    The vocal model can't use the GPU (" + loaded.getErrorMessage() + "): running it on the CPU (slow).");
+                roformerOptions = {};
+                roformerOptions.cpuThreads = fullCpuThreads;
+                roformerOptions.log = [] (const juce::String& line) { log ("    " + line); };
+                roformer = std::make_shared<OnnxEngine>();
+                loaded = roformer->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (RoformerSeparator::modelFileName()), roformerOptions);
+            }
+
+            juce::AudioBuffer<float> vocals;
+            separated = shouldAbort() ? juce::Result::fail ("Cancelled.") : loaded;
+            if (separated.wasOk())
+            {
+                if (! roformer->isUsingGpu())
+                    log ("    Vocal model on the CPU: expect several minutes per minute of audio.");
+
+                RoformerSeparator::Options vocalOptions;
+                vocalOptions.pauseRatio = roformer->isUsingGpu() ? opts.pauseRatio : 0.0;
+                vocalOptions.onChunk = [&] (int done, int total, double seconds)
+                {
+                    log ("vocals chunk " + juce::String (done) + "/" + juce::String (total) + ": " + juce::String (seconds, 2) + " s"
+                         + (cap != nullptr && roformer->isUsingGpu() ? ", " + cap->readings() : juce::String()));
+                };
+                separated = RoformerSeparator::separateVocals (*roformer, *mix, sampleRate, vocals,
+                                                               [&] (float p) { reportProgress (vocalShare * p); },
+                                                               shouldAbort, vocalOptions);
+                roformer.reset();   // free the vocal model before the next ones load
+            }
+
+            if (separated.wasOk())
+            {
+                juce::AudioBuffer<float> instrumental (*mix);
+                for (int ch = 0; ch < 2; ++ch)
+                    instrumental.addFrom (ch, 0, vocals, ch, 0, instrumental.getNumSamples(), -1.0f);
+
+                juce::StringArray instrumentFiles;   // drums, bass, other (not the vocal specialist)
+                for (const auto& file : StemSeparator::fineTunedModelFiles())
+                    if (! file.containsIgnoreCase ("vocals"))
+                        instrumentFiles.add (file);
+
+                separated = runSpecialists (instrumentFiles, instrumental, vocalShare, 1.0f);
                 if (separated.wasOk())
                 {
-                    stems.names.add (one.names[0]);
-                    stems.audio.push_back (std::move (one.audio[0]));
-                    stems.segments += one.segments;
+                    stems.names.add ("vocals");
+                    stems.audio.push_back (std::move (vocals));
                 }
             }
 

@@ -271,7 +271,8 @@ StemSeparator::Options StemSeparator::Options::forQuality (Quality quality)
         case Quality::quick:    o.overlap = 0.1;  o.shifts = 0; break;
         case Quality::standard: o.overlap = 0.25; o.shifts = 0; break;
         case Quality::high:     o.overlap = 0.25; o.shifts = 2; break;
-        case Quality::fineTuned: o.overlap = 0.25; o.shifts = 0; break;
+        case Quality::fineTuned:
+        case Quality::best:      o.overlap = 0.25; o.shifts = 0; break;
     }
     return o;
 }

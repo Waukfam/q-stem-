@@ -1,6 +1,7 @@
 #include <juce_core/juce_core.h>
 #include "Separation/DemucsSpectrogram.h"
 #include "Separation/StemSeparator.h"
+#include "Separation/RoformerSeparator.h"
 #include "Engine/PreviewSource.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include "IO/StemExporter.h"
@@ -377,6 +378,154 @@ public:
 };
 
 static StemSeparatorTests stemSeparatorTests;
+
+//==============================================================================
+class RoformerTests final : public juce::UnitTest
+{
+public:
+    RoformerTests() : juce::UnitTest ("RoFormer vocals (Best quality)", "Q Stem") {}
+
+    void runTest() override
+    {
+        // STFT -> inverse STFT gives the signal back (torch.stft/istft, center=True).
+        beginTest ("STFT round trip");
+        {
+            RoformerSeparator::Stft stft (2048, 441);
+            const int length = 441 * 200;
+            std::vector<float> x ((size_t) length), spec, back;
+            juce::Random random (5);
+            for (auto& v : x)
+                v = random.nextFloat() * 2.0f - 1.0f;
+            stft.forward (x.data(), length, spec);
+            expectEquals (stft.numFrames (length), 201);
+            expectEquals ((int) spec.size(), 201 * 1025 * 2);
+
+            // Bin 3 of frame 100 against a direct DFT of that windowed frame.
+            {
+                const int t = 100, k = 3, start = t * 441 - 1024;
+                double re = 0.0, im = 0.0;
+                for (int n = 0; n < 2048; ++n)
+                {
+                    const auto w = 0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * n / 2048.0);
+                    const auto a = -juce::MathConstants<double>::twoPi * k * n / 2048.0;
+                    re += x[(size_t) (start + n)] * w * std::cos (a);
+                    im += x[(size_t) (start + n)] * w * std::sin (a);
+                }
+                const auto at = ((size_t) t * 1025 + k) * 2;
+                expectWithinAbsoluteError ((double) spec[at], re, 1.0e-3);
+                expectWithinAbsoluteError ((double) spec[at + 1], im, 1.0e-3);
+            }
+
+            stft.inverse (spec, 201, back);
+            expectEquals ((int) back.size(), length);
+            float maxError = 0.0f;
+            for (int i = 0; i < length; ++i)
+                maxError = juce::jmax (maxError, std::abs (back[(size_t) i] - x[(size_t) i]));
+            logMessage ("  round trip max error " + juce::String (maxError, 8));
+            expectLessThan (maxError, 1.0e-5f);
+        }
+
+        // The whole vocal pipeline against Kim's demix_track + MelBandRoformer
+        // in PyTorch, on a tiny random-weight model with the real model's
+        // bands, STFT and chunking (tools/export_roformer_onnx.py --tiny).
+        beginTest ("Vocals match Mel-Band RoFormer (PyTorch) on the tiny test model");
+        {
+            const auto runtime = OnnxEngine::findRuntimeLibrary();
+            if (! runtime.existsAsFile())
+            {
+                logMessage ("  SKIPPED: no ONNX Runtime at " + runtime.getFullPathName() + " (set QSTEM_ORT_LIBRARY)");
+                return;
+            }
+
+            const auto dataDir = juce::File (QSTEM_TEST_DATA_DIR);
+            OnnxEngine engine;
+            const auto loaded = engine.load (runtime, dataDir.getChildFile ("roformer_tiny_random.onnx"), false);
+            expect (loaded.wasOk(), loaded.getErrorMessage());
+            if (loaded.failed())
+                return;
+
+            const auto& info = engine.getModelInfo();
+            expect (info.isRoformer());
+            expectEquals (info.segmentSamples, 352800);
+            expectEquals (info.fftSize, 2048);
+            expectEquals (info.hop, 441);
+            expectEquals ((int) info.freqIndices.size(), 3958);
+
+            const int length = 882000;
+            juce::AudioBuffer<float> mix (2, length);
+            const auto twoPi = juce::MathConstants<double>::twoPi;
+            juce::uint64 lcg[2] = { 1, 2 };   // same noise floor as the reference script
+            for (int n = 0; n < length; ++n)
+            {
+                double noise[2];
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    lcg[ch] = (1103515245ull * lcg[ch] + 12345ull) % 2147483648ull;
+                    noise[ch] = (double) lcg[ch] / 1073741824.0 - 1.0;
+                }
+                const auto t = n / 44100.0;
+                const auto gate = std::fmod (t, 0.5) < 0.1 ? 1.0 : 0.0;
+                mix.setSample (0, n, (float) (0.4 * std::sin (twoPi * 110.0 * t) + 0.2 * std::sin (twoPi * 523.25 * t)
+                                              + 0.1 * std::sin (twoPi * 3000.0 * t) * gate + 0.05 * noise[0]));
+                mix.setSample (1, n, (float) (0.4 * std::sin (twoPi * 110.0 * t + 0.5) + 0.2 * std::sin (twoPi * 659.25 * t)
+                                              + 0.1 * std::sin (twoPi * 3000.0 * t + 1.0) * gate + 0.05 * noise[1]));
+            }
+
+            juce::AudioBuffer<float> vocals;
+            int chunks = 0, progressCalls = 0;
+            RoformerSeparator::Options options;
+            options.onChunk = [&] (int, int, double) { ++chunks; };
+            const auto started = juce::Time::getMillisecondCounterHiRes();
+            const auto result = RoformerSeparator::separateVocals (engine, mix, 44100.0, vocals,
+                                                                   [&] (float) { ++progressCalls; }, {}, options);
+            expect (result.wasOk(), result.getErrorMessage());
+            if (result.failed())
+                return;
+            logMessage ("  " + juce::String (chunks) + " chunks in "
+                        + juce::String ((juce::Time::getMillisecondCounterHiRes() - started) / 1000.0, 2) + " s");
+            expectEquals (chunks, 7);    // (20 s + 2 x 4 s padding) / 4 s steps
+            expectEquals (progressCalls, 7);
+            expectEquals (vocals.getNumSamples(), length);
+
+            juce::MemoryBlock referenceData;
+            expect (dataDir.getChildFile ("roformer_tiny_reference_every50.f32").loadFileAsData (referenceData));
+            const auto* reference = static_cast<const float*> (referenceData.getData());
+            const int every = 50, points = length / every;
+            expectEquals ((int) referenceData.getSize(), 2 * points * 4);
+
+            float maxRef = 0.0f, maxError = 0.0f;
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < points; ++i)
+                {
+                    const auto r = reference[(size_t) ch * (size_t) points + (size_t) i];
+                    const auto v = vocals.getSample (ch, i * every);
+                    maxRef = juce::jmax (maxRef, std::abs (r));
+                    maxError = juce::jmax (maxError, std::abs (v - r));
+                }
+            logMessage ("  max error " + juce::String (maxError, 7) + " (reference peak " + juce::String (maxRef, 4) + ")");
+            expectGreaterThan (maxRef, 1.0e-3f, "the reference is silent");
+            // float16-stored weights: ~2e-4 of full scale against float32 PyTorch.
+            expectLessThan (maxError / maxRef, 2.0e-3f, "C++ vocals differ from PyTorch");
+
+            // The probe used to check a GPU against the CPU: identical engines agree.
+            RoformerSeparator::Probe probe;
+            OnnxEngine second;
+            expect (second.load (runtime, dataDir.getChildFile ("roformer_tiny_random.onnx"), false).wasOk());
+            double difference = 1.0;
+            expect (probe.prepare (engine, mix, 44100.0).wasOk());
+            expect (probe.reference (engine).wasOk());
+            expect (probe.check (second, difference).wasOk());
+            expectLessThan (difference, 1.0e-5);
+
+            // A Demucs model isn't accepted as the vocal model.
+            OnnxEngine demucs;
+            expect (demucs.load (runtime, dataDir.getChildFile ("htdemucs_tiny_random.onnx"), false).wasOk());
+            expect (RoformerSeparator::separateVocals (demucs, mix, 44100.0, vocals).failed());
+        }
+    }
+};
+
+static RoformerTests roformerTests;
 
 //==============================================================================
 class StemPreviewAndExportTests final : public juce::UnitTest

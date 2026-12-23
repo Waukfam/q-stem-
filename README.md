@@ -87,10 +87,15 @@ The first GPU run after opening Q Stem takes longer (model loading plus the chec
 
 **Options** (next to Log):
 
-- **Separation quality**: **Quick** (less overlap between chunks, ~15% faster, slightly rougher),
+- **Separation quality**: **Best** (vocals from the Mel-Band RoFormer vocal model, then the
+  fine-tuned drums, bass and other models on the track minus those vocals: the cleanest vocals and
+  less vocal bleed in the other stems; slowest, made for the GPU), **Fine-tuned** (default: four
+  specialist Demucs models), **Quick** (less overlap between chunks, ~15% faster, slightly rougher),
   **Standard** (the Demucs default), **High** (two passes on slightly shifted copies of the track,
-  averaged: smoother, fewer grainy artefacts, about twice the time). All three match the original
-  Demucs software's output exactly.
+  averaged: smoother, fewer grainy artefacts, about twice the time). Each matches its original
+  software's output (Demucs, or Kim's Mel-Band RoFormer code) to a fraction of a percent.
+  The first Best run on a GPU checks the vocal model against the CPU once (about a minute) and
+  remembers the answer for that card and driver.
 - **Stem files**: 16-bit, 24-bit (default) or 32-bit float WAV.
 - **Dither** (16/24-bit): Off, **TPDF** (default), or TPDF + noise shaping. Dither turns rounding
   error into a smooth, steady hiss so quiet tails and fades don't turn gritty; noise shaping moves
@@ -122,6 +127,17 @@ kept as `separation-crash.log`.
 (e.g. analysed by Mixed In Key). Q Stem analyses every track (subfolders included) **without
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
+
+## Test checklist for v0.5.0 (Best quality)
+
+1. **Options → Separation quality → Best**, GPU (gentle), then **Separate stems** on a track you know.
+   The first run does a one-time check of the vocal model (about a minute; the Log says
+   "One-time check of the vocal model"). Later runs skip it.
+2. Compare the **vocals** with Fine-tuned on the same track: less hiss/graininess, cleaner breaths
+   and reverb tails, less hi-hat and synth bleed. Check drums/bass/other for vocal bleed too.
+3. Note the time it shows ("Done in ... s") and the track length, and send the Log
+   (`%APPDATA%\Q Stem\Logs`) so we can see the vocal-chunk timings and power draw.
+4. Fine-tuned and the other qualities work as before.
 
 ## Test checklist for v0.4.4
 
@@ -193,10 +209,10 @@ If anything goes wrong, send a screenshot and the version line from the bottom-r
 |---|---|
 | M0 · Build pipeline ✓ | Installer; plugin loads in Studio Pro; audio passes through |
 | M1 · Analyzer ✓ | Load WAV/AIFF/FLAC/MP3; waveform; BPM + key (standard and Camelot); write tags; folder accuracy check |
-| **M2 · Separation engine** ← *you are here* | 4 stems on the GPU; stem lanes with solo/mute; drag stems into Studio Pro; 24-bit WAV; speed test on the RX 5600 XT |
-| M3 · RX-style workspace | Stem gain, export choices (WAV/AIFF/FLAC/MP3, bit depth, destination incl. cloud folders), spectrogram, shortcuts |
-| M4 · ARA2 in Studio Pro | Drop Q Stem on an audio event and separate it in place |
-| M5 · Best mode + extras | Highest-quality separation mode, rekordbox export, polish |
+| M2 · Separation engine ✓ | 4 stems on the GPU; stem lanes with solo/mute; drag stems into Studio Pro; 24-bit WAV; speed test on the RX 5600 XT |
+| M3 · RX-style workspace ✓ | Stem gain, export choices (WAV/AIFF/FLAC/MP3, bit depth, destination incl. cloud folders), spectrogram, batch queue |
+| M4 · ARA2 in Studio Pro ✓ | Drop Q Stem on an audio event and separate it in place; the clip can play chosen stems |
+| **M5 · Best mode + extras** ← *you are here* | Best quality (v0.5.0), rekordbox export, polish |
 
 ---
 
@@ -305,7 +321,10 @@ installer/QStem.iss         Windows installer script
 under the MPL 1.1. Fine for personal and private use. Before any public or paid release, review the
 JUCE licence, the separation-model licences, and add code signing. ONNX Runtime is MIT-licensed;
 DirectML is redistributed under Microsoft's DirectML licence (both included in `Runtime\`). The
-HTDemucs code and weights are MIT-licensed (facebookresearch/demucs).
+HTDemucs code and weights are MIT-licensed (facebookresearch/demucs). The Mel-Band RoFormer vocal
+model ("Best") uses Kimberley Jensen's weights (huggingface.co/KimberleyJSN/melbandroformer, listed
+as MIT there) and her model code (based on lucidrains' BS-RoFormer and ZFTurbo's training code,
+MIT); some redistributions label RoFormer weights CC BY-NC-SA, so check this before any sale.
 
 ## Windows SmartScreen
 
