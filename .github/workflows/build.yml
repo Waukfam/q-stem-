@@ -50,7 +50,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: model
-          key: models-onnx-v3-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/export_roformer_onnx.py', 'tools/model-requirements.txt') }}
+          key: models-onnx-v4-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/export_roformer_onnx.py', 'tools/model-requirements.txt') }}
 
       - name: Set up Python
         if: steps.cache.outputs.cache-hit != 'true'
@@ -82,7 +82,9 @@ jobs:
             https://huggingface.co/KimberleyJSN/melbandroformer/resolve/main/MelBandRoformer.ckpt
           sha256sum MelBandRoformer.ckpt
           echo "87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e  MelBandRoformer.ckpt" | sha256sum -c -
-          python tools/export_roformer_onnx.py --kim-dir kim --ckpt MelBandRoformer.ckpt --out model/melband_roformer_vocals.onnx
+          # Full float32 weights: float16 storage measured only ~52 dB below the vocals with
+          # the real weights, not clean enough for the "cleanest vocals" mode.
+          python tools/export_roformer_onnx.py --kim-dir kim --ckpt MelBandRoformer.ckpt --out model/melband_roformer_vocals.onnx --fp32
           rm MelBandRoformer.ckpt
           ls -la model
 

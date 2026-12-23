@@ -24,9 +24,10 @@ Both transformers run a group of sequences at a time (--groups), so the 801 x 80
 attention maps of all 60 bands, and the 48,000-row tensors of the frequency transformer,
 aren't in (video) memory at once. Same numbers, a fraction of the memory.
 
-Weights are stored as float16 and turned back into float32 when the model loads
-(--fp32 keeps float32): half the download, and the script checks the difference is
-far below audibility.
+By default weights are stored as float16 and turned back into float32 when the model
+loads (half the download). The shipped model uses --fp32: with the real weights,
+float16 storage was only ~52 dB below the vocals, so Q Stem keeps full precision.
+(The tiny test model keeps float16, which also tests that path.)
 
 The script checks that ONNX + a NumPy STFT/iSTFT (mirroring the C++) reproduces the
 PyTorch model, and with --reference also runs Kim's own chunking (demix_track) on a
