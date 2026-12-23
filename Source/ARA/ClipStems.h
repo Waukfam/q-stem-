@@ -46,6 +46,16 @@ struct ClipStems
 class ClipStemsStore
 {
 public:
+    /** Told (on the message thread) when a clip's entry is set, removed or
+        failed to restore, e.g. when a reopened song's stems finish loading. */
+    struct Listener
+    {
+        virtual ~Listener() = default;
+        virtual void clipStemsChanged (const std::string& modificationID) = 0;
+    };
+    void addListener (Listener* l)       { listeners.add (l); }
+    void removeListener (Listener* l)    { listeners.remove (l); }
+
     void set (const std::string& modificationID, std::shared_ptr<const ClipStems>);
     void remove (const std::string& modificationID);
     /** Audio thread: never blocks (may return null while being changed). */
@@ -81,4 +91,6 @@ private:
     std::map<std::string, std::shared_ptr<const ClipStems>> entries;
     std::vector<std::shared_ptr<const ClipStems>> retired;   // freed here, never on the audio thread
     std::map<std::string, juce::String> failures;
+    juce::ListenerList<Listener> listeners;
+    void notify (const std::string& id)  { listeners.call ([&id] (Listener& l) { l.clipStemsChanged (id); }); }
 };

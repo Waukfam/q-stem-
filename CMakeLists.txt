@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Single source of truth for the version number. The installer and the
 # plugin's About text both read it from here.
-project(QStem VERSION 0.4.3 LANGUAGES C CXX)
+project(QStem VERSION 0.4.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

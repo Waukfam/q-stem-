@@ -48,6 +48,7 @@ void ClipStemsStore::set (const std::string& id, std::shared_ptr<const ClipStems
         slot = std::move (stems);
     }
     failures.erase (id);
+    notify (id);
     // Keep the old one alive a while: an audio callback may still hold a copy,
     // and the last release (big buffers) must not happen on the audio thread.
     retired.push_back (std::move (old));
@@ -69,6 +70,7 @@ void ClipStemsStore::remove (const std::string& id)
     retired.push_back (std::move (old));
     if (retired.size() > 8)
         retired.erase (retired.begin());
+    notify (id);
 }
 
 std::shared_ptr<const ClipStems> ClipStemsStore::find (const std::string& id) const noexcept
@@ -90,6 +92,7 @@ std::shared_ptr<const ClipStems> ClipStemsStore::get (const std::string& id) con
 void ClipStemsStore::noteRestoreFailure (const std::string& id, const juce::String& label, const juce::String& reason)
 {
     failures[id] = "\"" + label + "\" couldn't be restored: " + reason;
+    notify (id);
 }
 
 juce::String ClipStemsStore::restoreFailure (const std::string& id) const

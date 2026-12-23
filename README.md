@@ -3,7 +3,7 @@
 Stem separation and BPM/key analysis for making bootlegs and remixes.
 Runs as a **VST3 plugin** inside Fender Studio Pro / Studio One and as a **standalone Windows app**.
 
-> **Current stage: Milestone 4, Q Stem on a clip in Studio One (v0.4.3: clip stems come back with the song).**
+> **Current stage: Milestone 4, Q Stem on a clip in Studio One (v0.4.4: reopened clips show their stems and choice).**
 > Load a track, get its **BPM** and **key**, and split it into **vocals, drums, bass and other** on
 > your graphics card. Solo/mute stems while previewing, and drag them straight into Studio Pro.
 
@@ -122,6 +122,13 @@ kept as `separation-crash.log`.
 (e.g. analysed by Mixed In Key). Q Stem analyses every track (subfolders included) **without
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
+
+## Test checklist for v0.4.4
+
+1. **Reopen a song with Q Stem's window open** (as Studio One does when it was open at save): within a
+   second or two of the song loading, the stem lanes fill in, **Clip plays** shows your choice (e.g.
+   *Your mix*), and the M / S buttons and faders match what the clip plays.
+2. Q Stem on a clip no longer shows *Compare folder…* (that's for the app).
 
 ## Test checklist for v0.4.3
 
