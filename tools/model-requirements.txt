@@ -1,5 +1,5 @@
-# Python packages for tools/export_htdemucs_onnx.py (used by CI to build
-# htdemucs.onnx; not needed to build or run Q Stem itself).
+# Python packages for tools/export_htdemucs_onnx.py and tools/export_roformer_onnx.py
+# (used by CI to build the models; not needed to build or run Q Stem itself).
 # demucs itself is installed separately with --no-deps (its pinned audio
 # dependencies aren't needed for exporting).
 --extra-index-url https://download.pytorch.org/whl/cpu
@@ -12,3 +12,7 @@ einops==0.8.2
 julius==0.2.8
 tqdm==4.70.2
 PyYAML==6.0.3
+# Mel-Band RoFormer (Best quality): Kim's model code needs these
+rotary-embedding-torch==0.3.5
+beartype==0.23.1
+librosa==1.1.0

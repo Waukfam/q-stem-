@@ -16,6 +16,7 @@
 #include <juce_core/juce_core.h>
 #include "Separation/OnnxEngine.h"
 #include "Separation/StemSeparator.h"
+#include "Separation/RoformerSeparator.h"
 
 #include <cmath>
 #include <iostream>
@@ -212,8 +213,27 @@ int main (int argc, char** argv)
         say ("DIAG: CPU engine failed: " + r.getErrorMessage());
         return 1;
     }
-    StemSeparator::Probe probe;
     const auto mix = groove();
+
+    // ---- RoFormer vocal model ("Best"): one 8 s chunk on the candidate vs the CPU.
+    if (cpu.getModelInfo().isRoformer())
+    {
+        const auto label = arg (args, "--label", "RoFormer vocal model");
+        RoformerSeparator::Probe rp;
+        OnnxEngine candidate;
+        if (auto r = rp.prepare (cpu, mix, 44100.0); r.failed())                 { say ("DIAG: " + label + ": " + r.getErrorMessage()); return 1; }
+        if (auto r = rp.reference (cpu); r.failed())                             { say ("DIAG: " + label + ": CPU run failed: " + r.getErrorMessage()); return 1; }
+        if (auto r = load (candidate, runtime, model, candidateKind); r.failed()) { say ("DIAG: " + label + ": candidate load failed: " + r.getErrorMessage()); return 1; }
+        double difference = 0.0;
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        if (auto r = rp.check (candidate, difference); r.failed())               { say ("DIAG: " + label + ": candidate run failed: " + r.getErrorMessage()); return 1; }
+        say ("DIAG: " + label + (gNoFusion ? " [fusion off" : " [fusion on") + ", opt " + juce::String (gOpt) + "]: " + candidateKind
+             + " vs CPU mask difference " + juce::String (difference * 100.0, 6) + "% of full scale -> "
+             + (difference <= 0.02 ? "CORRECT" : "WRONG") + " (" + juce::String ((juce::Time::getMillisecondCounterHiRes() - started) / 1000.0, 1) + " s)");
+        return 0;
+    }
+
+    StemSeparator::Probe probe;
     if (auto r = probe.prepare (cpu, mix, 44100.0); r.failed())   { say ("DIAG: prepare failed: " + r.getErrorMessage()); return 1; }
     if (auto r = probe.reference (cpu); r.failed())                { say ("DIAG: CPU run failed: " + r.getErrorMessage()); return 1; }
 

@@ -5,8 +5,10 @@
 #  the run (Actions tab → the run → "Artifacts").
 #
 #  Two jobs:
-#    model    exports the HTDemucs separation model to ONNX (Linux, cached:
-#             only re-runs when the export script or its packages change)
+#    model    exports the separation models to ONNX: HTDemucs, the four
+#             HTDemucs-FT specialists, and the Mel-Band RoFormer vocal model
+#             (Linux, cached: only re-runs when the export scripts or their
+#             packages change)
 #    windows  builds, tests and packages Q Stem with that model and the
 #             ONNX Runtime + DirectML GPU runtime from NuGet
 #
@@ -37,7 +39,7 @@ env:
 jobs:
   model:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
 
     steps:
       - name: Check out the code
@@ -48,7 +50,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: model
-          key: htdemucs-onnx-v2-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/model-requirements.txt') }}
+          key: models-onnx-v3-${{ hashFiles('tools/export_htdemucs_onnx.py', 'tools/export_roformer_onnx.py', 'tools/model-requirements.txt') }}
 
       - name: Set up Python
         if: steps.cache.outputs.cache-hit != 'true'
@@ -68,6 +70,20 @@ jobs:
           for s in drums bass other vocals; do
             python tools/export_htdemucs_onnx.py --out model/htdemucs_ft_$s.onnx --name htdemucs_ft --source $s
           done
+
+      - name: Export the Mel-Band RoFormer vocal model ("Best" quality; checked against PyTorch)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # Model code: Kimberley Jensen's repository at a fixed commit.
+          # Weights: huggingface.co/KimberleyJSN/melbandroformer, checked by SHA-256.
+          git clone -q https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model.git kim
+          git -C kim checkout -q 25f44ffb55ee3c301281bba21b2d6d311cb69ae2
+          curl -sSfL --retry 3 -o MelBandRoformer.ckpt \
+            https://huggingface.co/KimberleyJSN/melbandroformer/resolve/main/MelBandRoformer.ckpt
+          sha256sum MelBandRoformer.ckpt
+          echo "87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e  MelBandRoformer.ckpt" | sha256sum -c -
+          python tools/export_roformer_onnx.py --kim-dir kim --ckpt MelBandRoformer.ckpt --out model/melband_roformer_vocals.onnx
+          rm MelBandRoformer.ckpt
           ls -la model
 
       - name: Hand the model to the Windows build
@@ -81,7 +97,7 @@ jobs:
   windows:
     needs: model
     runs-on: windows-latest
-    timeout-minutes: 130
+    timeout-minutes: 150
 
     steps:
       - name: Check out the code
@@ -189,7 +205,7 @@ jobs:
             if (-not (Test-Path $path)) { throw "Missing build output: $path" }
           }
           Get-ChildItem -Recurse "$artefacts/VST3" | Select-Object FullName, Length | Format-Table -AutoSize
-          foreach ($m in @("htdemucs", "htdemucs_ft_drums", "htdemucs_ft_bass", "htdemucs_ft_other", "htdemucs_ft_vocals")) {
+          foreach ($m in @("htdemucs", "htdemucs_ft_drums", "htdemucs_ft_bass", "htdemucs_ft_other", "htdemucs_ft_vocals", "melband_roformer_vocals")) {
             if (-not (Test-Path "bundle/Models/$m.onnx")) { throw "Missing model: $m.onnx" }
           }
           Get-ChildItem bundle/Models | Select-Object Name, Length | Format-Table -AutoSize
@@ -260,11 +276,11 @@ jobs:
 
       # ---- GPU check: the real model on DirectML using Microsoft's software GPU
       # (WARP), the same settings the app uses (graph fusion off), vs the CPU.
-      # Informational (about 6 minutes); see docs/GPU-DIAGNOSIS.md.
+      # Informational (about 15 minutes); see docs/GPU-DIAGNOSIS.md.
       - name: GPU check (DirectML on the software GPU vs CPU)
         if: always()
         continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: 50
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Recurse build -Filter QStemGpuDiag.exe | Select-Object -First 1
@@ -272,6 +288,8 @@ jobs:
               --model "$PWD\bundle\Models\htdemucs.onnx" --candidate warp --no-fusion 2>&1 | Tee-Object -FilePath gpu-diag.log
           & $exe.FullName --runtime "$PWD\bundle\Runtime\onnxruntime.dll" --label "fine-tuned vocals model" `
               --model "$PWD\bundle\Models\htdemucs_ft_vocals.onnx" --candidate warp --no-fusion 2>&1 | Tee-Object -FilePath gpu-diag.log -Append
+          & $exe.FullName --runtime "$PWD\bundle\Runtime\onnxruntime.dll" --label "RoFormer vocal model (Best)" `
+              --model "$PWD\bundle\Models\melband_roformer_vocals.onnx" --candidate warp --no-fusion 2>&1 | Tee-Object -FilePath gpu-diag.log -Append
           "## GPU diagnosis (WARP vs CPU)" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           Select-String -Path gpu-diag.log -Pattern '^DIAG:' | ForEach-Object { "- " + $_.Line } | Out-File -Append $env:GITHUB_STEP_SUMMARY
 

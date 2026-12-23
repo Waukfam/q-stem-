@@ -18,6 +18,7 @@
 #include "Separation/SeparationSafety.h"
 #include "IO/TagIO.h"
 #include <cstdlib>
+#include <cmath>
 
 static void setEnv (const char* name, const juce::String& value)
 {
@@ -182,6 +183,58 @@ int main()
         stopped += item.status == SeparationQueue::Status::stopped ? 1 : 0;
     }
     check (stopped == 1 && waiting == 1, "one stopped, one still waiting");
+
+    // ---- Best quality end to end: RoFormer vocals, then the drums/bass/other
+    // specialists on the track minus the vocals (tiny random models standing in).
+    std::cout << "Best quality:" << std::endl;
+    {
+        const auto data = juce::File (QSTEM_TEST_DATA_DIR);
+        data.getChildFile ("roformer_tiny_random.onnx").copyFileTo (models.getChildFile ("melband_roformer_vocals.onnx"));
+        for (const auto* src : { "drums", "bass", "other" })
+            data.getChildFile ("htdemucs_tiny_ft_" + juce::String (src) + ".onnx")
+                .copyFileTo (models.getChildFile ("htdemucs_ft_" + juce::String (src) + ".onnx"));
+        // The vocal specialist isn't used by Best, but Fine-tuned (and so Best) needs all four installed.
+        data.getChildFile ("htdemucs_tiny_ft_other.onnx").copyFileTo (models.getChildFile ("htdemucs_ft_vocals.onnx"));
+
+        SeparationSafety::setQuality (4);
+        check (SeparationSafety::getQuality() == 4, "Best quality can be chosen");
+        stems.deleteRecursively();
+        stems.createDirectory();
+        check (queue.add ({ tracks.getChildFile ("Alpha.wav") }) == 1, "queued");
+        check (runUntil ([&] { return ! queue.isRunning(); }, 900), "Best run finished");
+
+        const auto files = stems.getChildFile ("Alpha").findChildFiles (juce::File::findFiles, false, "*.flac");
+        check (files.size() == 4, "4 stems");
+        juce::StringArray names;
+        for (const auto& f : files)
+            names.add (f.getFileName());
+        names.sort (true);
+        std::cout << "    " << names.joinIntoString (", ") << std::endl;
+        check (names.joinIntoString ("|").contains ("Vocals"), "a vocals stem");
+
+        const auto logText = SeparationSafety::logFile().loadFileAsString();
+        check (logText.contains ("Best (RoFormer vocals"), "log names Best quality");
+        check (logText.contains ("Vocals: melband_roformer_vocals.onnx"), "vocals came from the RoFormer model");
+        check (logText.contains ("Model 3/3: htdemucs_ft_other.onnx") && ! logText.contains ("htdemucs_ft_vocals.onnx"),
+               "drums, bass and other from the specialists; the vocal specialist not used");
+        check (! logText.contains ("FAILED"), "no failure in the log");
+
+        // Vocals + the instrument stems were made from (track - vocals): with the
+        // real models they add back up to roughly the track; here just check the
+        // vocal stem isn't silent or broken.
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        for (const auto& f : files)
+            if (f.getFileName().contains ("Vocals"))
+                if (std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f)); reader != nullptr)
+                {
+                    juce::AudioBuffer<float> v (2, (int) reader->lengthInSamples);
+                    reader->read (&v, 0, v.getNumSamples(), 0, true, true);
+                    const auto peak = v.getMagnitude (0, v.getNumSamples());
+                    check (peak > 1.0e-4f && std::isfinite (peak), "vocal stem has sound (peak " + juce::String (peak, 4) + ")");
+                }
+        SeparationSafety::setQuality (1);
+    }
 
     root.deleteRecursively();
     std::cout << (failures == 0 ? "ALL QUEUE TESTS PASSED" : "QUEUE TESTS FAILED: " + juce::String (failures)) << std::endl;

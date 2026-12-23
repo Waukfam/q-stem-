@@ -8,7 +8,7 @@
 ;    - Q Stem.vst3  ->  C:\Program Files\Common Files\VST3\   (where every DAW looks)
 ;    - Q Stem.exe   ->  C:\Program Files\Q Stem\              (standalone app)
 ;    - Runtime\     ->  C:\Program Files\Q Stem\Runtime\      (ONNX Runtime + DirectML, for the GPU)
-;    - Models\      ->  C:\Program Files\Q Stem\Models\       (HTDemucs stem separation model)
+;    - Models\      ->  C:\Program Files\Q Stem\Models\       (separation models: HTDemucs, HTDemucs-FT, Mel-Band RoFormer)
 ;      The plugin finds these through the Program Files folder too.
 ;    - A Start menu shortcut, and an optional desktop shortcut
 ; =============================================================================

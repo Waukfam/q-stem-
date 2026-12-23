@@ -32,6 +32,15 @@ public:
         juce::String name;
         /** A specialist (e.g. HTDemucs-FT) is only trusted for this source; empty = all. */
         juce::String onlySource;
+
+        /** "demucs" (default) or "roformer" (Mel-Band RoFormer: masks for mel bands). */
+        juce::String kind = "demucs";
+        /** RoFormer only: STFT size and hop, chunk overlap (chunks per chunk length),
+            and which STFT rows (frequency * 2 + channel) feed the bands, in order. */
+        int fftSize = 0, hop = 0, numOverlap = 2;
+        std::vector<int> freqIndices;
+
+        bool isRoformer() const noexcept { return kind == "roformer"; }
     };
 
     OnnxEngine();
@@ -102,7 +111,15 @@ public:
     juce::Result run (const float* mix, const float* mag,
                       std::vector<float>& specOut, std::vector<float>& timeOut);
 
+    /** RoFormer: one chunk's band values [frames, width] -> masks [frames, width].
+        Same GPU-to-CPU fallback as run(). */
+    juce::Result runRoformer (const float* bands, int frames, int width, std::vector<float>& masks);
+
 private:
+    /** Runs 'attempt'; if it throws on the GPU, switches to the CPU for the rest
+        of the session and tries once more. */
+    juce::Result runWithFallback (const std::function<juce::Result()>& attempt);
+
     struct Impl;
     std::unique_ptr<Impl> impl;
 
