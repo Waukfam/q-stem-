@@ -438,14 +438,17 @@ public:
             }
 
             const auto dataDir = juce::File (QSTEM_TEST_DATA_DIR);
-            OnnxEngine engine;
-            const auto loaded = engine.load (runtime, dataDir.getChildFile ("roformer_tiny_random.onnx"), false);
+            OnnxEngine::Options cpuOnly;
+            RoformerSeparator::Model engine;
+            const auto loaded = engine.load (runtime, dataDir.getChildFile ("roformer_tiny_random.onnx"), cpuOnly);
             expect (loaded.wasOk(), loaded.getErrorMessage());
             if (loaded.failed())
                 return;
 
             const auto& info = engine.getModelInfo();
             expect (info.isRoformer());
+            expectEquals (engine.numPieces(), 4, "band split, time + freq transformer (1 layer), mask");
+            expectEquals (info.pieces, 4);
             expectEquals (info.segmentSamples, 352800);
             expectEquals (info.fftSize, 2048);
             expectEquals (info.hop, 441);
@@ -472,9 +475,11 @@ public:
             }
 
             juce::AudioBuffer<float> vocals;
-            int chunks = 0, progressCalls = 0;
+            int chunks = 0, progressCalls = 0, firstChunkPieces = 0;
             RoformerSeparator::Options options;
             options.onChunk = [&] (int, int, double) { ++chunks; };
+            options.onFirstChunkPiece = [&] (int, double) { ++firstChunkPieces; };
+            options.minRestMs = 2.0;   // rests between pieces (as on the GPU) mustn't change the result
             const auto started = juce::Time::getMillisecondCounterHiRes();
             const auto result = RoformerSeparator::separateVocals (engine, mix, 44100.0, vocals,
                                                                    [&] (float) { ++progressCalls; }, {}, options);
@@ -485,6 +490,7 @@ public:
                         + juce::String ((juce::Time::getMillisecondCounterHiRes() - started) / 1000.0, 2) + " s");
             expectEquals (chunks, 7);    // (20 s + 2 x 4 s padding) / 4 s steps
             expectEquals (progressCalls, 7);
+            expectEquals (firstChunkPieces, 4);
             expectEquals (vocals.getNumSamples(), length);
 
             juce::MemoryBlock referenceData;
@@ -509,18 +515,27 @@ public:
 
             // The probe used to check a GPU against the CPU: identical engines agree.
             RoformerSeparator::Probe probe;
-            OnnxEngine second;
-            expect (second.load (runtime, dataDir.getChildFile ("roformer_tiny_random.onnx"), false).wasOk());
+            RoformerSeparator::Model second;
+            expect (second.load (runtime, dataDir.getChildFile ("roformer_tiny_random.onnx"), cpuOnly).wasOk());
             double difference = 1.0;
             expect (probe.prepare (engine, mix, 44100.0).wasOk());
             expect (probe.reference (engine).wasOk());
             expect (probe.check (second, difference).wasOk());
             expectLessThan (difference, 1.0e-5);
 
-            // A Demucs model isn't accepted as the vocal model.
-            OnnxEngine demucs;
-            expect (demucs.load (runtime, dataDir.getChildFile ("htdemucs_tiny_random.onnx"), false).wasOk());
+            // A Demucs model isn't accepted as the vocal model, and a missing piece is reported.
+            RoformerSeparator::Model demucs;
+            expect (demucs.load (runtime, dataDir.getChildFile ("htdemucs_tiny_random.onnx"), cpuOnly).failed());
             expect (RoformerSeparator::separateVocals (demucs, mix, 44100.0, vocals).failed());
+
+            const auto temp = juce::File::createTempFile ("roformer");
+            temp.createDirectory();
+            dataDir.getChildFile ("roformer_tiny_random.onnx").copyFileTo (temp.getChildFile ("v.onnx"));
+            dataDir.getChildFile ("roformer_tiny_random.p01.onnx").copyFileTo (temp.getChildFile ("v.p01.onnx"));
+            RoformerSeparator::Model partial;
+            const auto missing = partial.load (runtime, temp.getChildFile ("v.onnx"), cpuOnly);
+            expect (missing.failed() && missing.getErrorMessage().contains ("piece 2"), missing.getErrorMessage());
+            temp.deleteRecursively();
         }
     }
 };

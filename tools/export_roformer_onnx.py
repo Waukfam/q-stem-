@@ -9,7 +9,9 @@ Model code: github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model (cloned by 
 fixed commit). Weights: huggingface.co/KimberleyJSN/melbandroformer (MelBandRoformer.ckpt).
 
 Like the Demucs export, the STFT / inverse STFT stay outside the network and Q Stem's C++
-(Source/Separation/RoformerSeparator.cpp) does them. The exported "core" is the part in between:
+(Source/Separation/RoformerSeparator.cpp) does them. The exported "core" is the part in between, written as 14 small ONNX files ("pieces":
+band split, each layer's two transformers, mask estimator; see Piece) that Q Stem runs one
+after another with rests in between, so the graphics card never works long without a break:
 
     bands [1, T, D]   the chunk's STFT values picked out for the 60 overlapping mel bands,
                       (re, im) interleaved; D = 2 * len(freq_indices)
@@ -119,6 +121,18 @@ def lean_attend(self, q, k, v):
     return torch.matmul(torch.matmul(q, k.transpose(-1, -2)).softmax(dim=-1), v)
 
 
+def grouped(transformer, x, groups):
+    """transformer over the sequences of x (dim 0) a group at a time, groups chained."""
+    zero = torch.zeros(1)
+    outs = []
+    for part in torch.chunk(x, groups, dim=0):
+        if outs:
+            previous = outs[-1][:1, :1, :1]
+            part = part + torch.where(previous == previous, zero, zero)   # always 0, even for NaN
+        outs.append(transformer(part))
+    return torch.cat(outs, dim=0)
+
+
 class Core(torch.nn.Module):
     """MelBandRoformer between its STFT and iSTFT: band split, axial transformers, mask estimator.
 
@@ -137,15 +151,7 @@ class Core(torch.nn.Module):
                 module.forward = types.MethodType(lean_attend, module)
 
     def grouped(self, transformer, x):
-        """transformer over the sequences of x (dim 0) a group at a time, groups chained."""
-        zero = torch.zeros(1)
-        outs = []
-        for part in torch.chunk(x, self.groups, dim=0):
-            if outs:
-                previous = outs[-1][:1, :1, :1]
-                part = part + torch.where(previous == previous, zero, zero)   # always 0, even for NaN
-            outs.append(transformer(part))
-        return torch.cat(outs, dim=0)
+        return grouped(transformer, x, self.groups)
 
     def forward(self, bands):
         from einops import rearrange
@@ -159,6 +165,55 @@ class Core(torch.nn.Module):
             x = self.grouped(freq_transformer, x)
             x = rearrange(x, '(b t) f d -> b t f d', t=t)
         return self.model.mask_estimators[0](x)                 # [1, T, D]
+
+
+class Piece(torch.nn.Module):
+    """One short GPU job of the core, so the graphics card works in short bursts with rests
+    between them (Darel's PC loses power when the whole 8 s chunk runs in one go, even with
+    the card's power limit lowered):
+
+        'split'  bands [1, T, D] -> x [1, T, 60, dim]     (band split)
+        'time'   x -> x   layer k's transformer over time (one sequence per band)
+        'freq'   x -> x   layer k's transformer over the bands (one sequence per frame)
+        'mask'   x -> masks [1, T, D]                       (mask estimator)
+
+    Chained, the pieces are exactly Core."""
+
+    def __init__(self, core, kind, layer=0):
+        super().__init__()
+        self.kind, self.groups = kind, core.groups
+        m = core.model
+        if kind == 'split':
+            self.f = m.band_split
+        elif kind == 'mask':
+            self.f = m.mask_estimators[0]
+        else:
+            self.f = m.layers[layer][0 if kind == 'time' else 1]
+
+    def forward(self, x):
+        from einops import rearrange
+        if self.kind in ('split', 'mask'):
+            return self.f(x)
+        if self.kind == 'time':
+            y = rearrange(x, 'b t f d -> (b f) t d')
+            y = grouped(self.f, y, self.groups)
+            return rearrange(y, '(b f) t d -> b t f d', b=1)
+        t = x.shape[1]
+        y = rearrange(x, 'b t f d -> (b t) f d')
+        y = grouped(self.f, y, self.groups)
+        return rearrange(y, '(b t) f d -> b t f d', t=t)
+
+
+def make_pieces(core):
+    pieces = [Piece(core, 'split')]
+    for k in range(len(core.model.layers)):
+        pieces += [Piece(core, 'time', k), Piece(core, 'freq', k)]
+    return pieces + [Piece(core, 'mask')]
+
+
+def piece_path(out, k):
+    """Piece 0 is the named file (it carries the description); the rest sit next to it."""
+    return out if k == 0 else out[:-len('.onnx')] + f'.p{k:02d}.onnx'
 
 
 def load_model(kim_dir, ckpt, tiny):
@@ -300,17 +355,25 @@ def torch_stage(args):
     gc.collect()
     peak('PyTorch runs')
 
-    kwargs = dict(input_names=['bands'], output_names=['masks'], opset_version=17)
+    kwargs = dict(input_names=['x'], output_names=['y'], opset_version=17)
+    pieces = make_pieces(core)
+    x = torch.from_numpy(bands)
     with torch.no_grad():
-        try:
-            torch.onnx.export(core, (torch.from_numpy(bands),), args.out, dynamo=False, **kwargs)
-        except TypeError:
-            torch.onnx.export(core, (torch.from_numpy(bands),), args.out, **kwargs)
+        for k, piece in enumerate(pieces):
+            piece.eval()
+            try:
+                torch.onnx.export(piece, (x,), piece_path(args.out, k), dynamo=False, **kwargs)
+            except TypeError:
+                torch.onnx.export(piece, (x,), piece_path(args.out, k), **kwargs)
+            x = piece(x)
+            gc.collect()
     peak('export')
+    print(f'{len(pieces)} pieces; chained in PyTorch vs Core: '
+          f'{float((x - torch.from_numpy(masks_t)).abs().max() / (np.abs(masks_t).max() + 1e-12)):.2e}')
 
     extra = {} if test_vocals is None else {'test_vocals': test_vocals}
     np.savez(args.out + '.check.npz', chunk=chunk, bands=bands, reference=reference, masks_t=masks_t,
-             freq_indices=freq_indices, **extra)
+             freq_indices=freq_indices, pieces=len(pieces), **extra)
 
 
 def main():
@@ -341,28 +404,41 @@ def main():
     _, spec = bands_from_chunk(chunk, freq_indices)
 
     import onnx
-    proto = onnx.load(args.out)
+    count = int(data['pieces'])
+    paths = [piece_path(args.out, k) for k in range(count)]
     meta = {'qstem.kind': 'roformer', 'qstem.sources': 'vocals', 'qstem.only_source': 'vocals',
             'qstem.samplerate': '44100', 'qstem.segment_samples': str(CHUNK),
             'qstem.model': 'melband-roformer-tiny-random' if args.tiny else 'melband-roformer-kim-vocals',
             'qstem.n_fft': str(NFFT), 'qstem.hop': str(HOP), 'qstem.num_overlap': '2',
-            'qstem.freq_indices': ','.join(str(i) for i in freq_indices)}
-    for key, value in meta.items():
-        entry = proto.metadata_props.add()
-        entry.key, entry.value = key, value
-    onnx.save(proto, args.out)
-    del proto
-    gc.collect()
+            'qstem.pieces': str(count)}
+    for k, path in enumerate(paths):
+        proto = onnx.load(path)
+        entries = dict(meta, **{'qstem.piece': str(k)})
+        if k == 0:
+            entries['qstem.freq_indices'] = ','.join(str(i) for i in freq_indices)
+        for key, value in entries.items():
+            entry = proto.metadata_props.add()
+            entry.key, entry.value = key, value
+        onnx.save(proto, path)
+        del proto
+        gc.collect()
 
     import onnxruntime as ort
 
     def rel_err(a, b):
         return float(np.abs(a - b).max() / (np.abs(b).max() + 1e-12))
 
-    session = ort.InferenceSession(args.out, providers=['CPUExecutionProvider'])
-    masks = session.run(None, {'bands': bands})[0]
-    del session
-    gc.collect()
+    def run_chain():
+        """The pieces one after another in ONNX Runtime, as Q Stem runs them."""
+        x = bands
+        for path in paths:
+            session = ort.InferenceSession(path, providers=['CPUExecutionProvider'])
+            x = session.run(None, {'x': x})[0]
+            del session
+            gc.collect()
+        return x
+
+    masks = run_chain()
     peak('ONNX Runtime')
     print(f'core (torch) vs ONNX masks, max rel err: {rel_err(masks, masks_t):.2e}')
     rebuilt = vocals_from_masks(masks, spec, freq_indices)
@@ -373,10 +449,9 @@ def main():
         sys.exit(1)
 
     if not args.fp32:
-        store_weights_as_fp16(args.out)
-        session = ort.InferenceSession(args.out, providers=['CPUExecutionProvider'])
-        half = vocals_from_masks(session.run(None, {'bands': bands})[0], spec, freq_indices)
-        del session
+        for path in paths:
+            store_weights_as_fp16(path)
+        half = vocals_from_masks(run_chain(), spec, freq_indices)
         peak('float16 check')
         err16 = rel_err(half, reference)
         noise = 20 * math.log10(np.sqrt(np.mean((half - reference) ** 2)) / (np.sqrt(np.mean(reference ** 2)) + 1e-12) + 1e-12)
@@ -390,7 +465,7 @@ def main():
         print('reference', args.reference, data['test_vocals'].shape)
     os.remove(args.out + '.check.npz')
 
-    print('OK', args.out, f'{os.path.getsize(args.out) / 1e6:.1f} MB')
+    print('OK', args.out, f'+ {count - 1} more pieces, {sum(os.path.getsize(p) for p in paths) / 1e6:.1f} MB in all')
 
 
 if __name__ == '__main__':

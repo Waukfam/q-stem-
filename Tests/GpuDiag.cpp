@@ -92,6 +92,19 @@ namespace
     bool gNoFusion = false, gNoMetacommands = false;
     int gOpt = 3;
 
+    OnnxEngine::Options optionsFor (const juce::String& kind)
+    {
+        OnnxEngine::Options o;
+        o.disableGraphFusion = gNoFusion;
+        o.disableMetacommands = gNoMetacommands;
+        o.graphOptimization = gOpt;
+        o.preferGpu = kind != "cpu";
+        o.fallBackToCpu = false;
+        o.useSoftwareGpu = kind == "warp";
+        o.log = [] (const juce::String& line) { say ("    " + line); };
+        return o;
+    }
+
     juce::Result load (OnnxEngine& engine, const juce::File& runtime, const juce::File& model, const juce::String& kind)
     {
         OnnxEngine::Options o;
@@ -220,10 +233,12 @@ int main (int argc, char** argv)
     {
         const auto label = arg (args, "--label", "RoFormer vocal model");
         RoformerSeparator::Probe rp;
-        OnnxEngine candidate;
-        if (auto r = rp.prepare (cpu, mix, 44100.0); r.failed())                 { say ("DIAG: " + label + ": " + r.getErrorMessage()); return 1; }
-        if (auto r = rp.reference (cpu); r.failed())                             { say ("DIAG: " + label + ": CPU run failed: " + r.getErrorMessage()); return 1; }
-        if (auto r = load (candidate, runtime, model, candidateKind); r.failed()) { say ("DIAG: " + label + ": candidate load failed: " + r.getErrorMessage()); return 1; }
+        RoformerSeparator::Model cpuModel, candidate;
+        if (auto r = cpuModel.load (runtime, model, optionsFor ("cpu")); r.failed())       { say ("DIAG: " + label + ": CPU load failed: " + r.getErrorMessage()); return 1; }
+        if (auto r = rp.prepare (cpuModel, mix, 44100.0); r.failed())                     { say ("DIAG: " + label + ": " + r.getErrorMessage()); return 1; }
+        if (auto r = rp.reference (cpuModel); r.failed())                                 { say ("DIAG: " + label + ": CPU run failed: " + r.getErrorMessage()); return 1; }
+        if (auto r = candidate.load (runtime, model, optionsFor (candidateKind)); r.failed()) { say ("DIAG: " + label + ": candidate load failed: " + r.getErrorMessage()); return 1; }
+        say ("    " + juce::String (candidate.numPieces()) + " pieces");
         double difference = 0.0;
         const auto started = juce::Time::getMillisecondCounterHiRes();
         if (auto r = rp.check (candidate, difference); r.failed())               { say ("DIAG: " + label + ": candidate run failed: " + r.getErrorMessage()); return 1; }

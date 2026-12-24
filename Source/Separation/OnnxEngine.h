@@ -36,9 +36,12 @@ public:
         /** "demucs" (default) or "roformer" (Mel-Band RoFormer: masks for mel bands). */
         juce::String kind = "demucs";
         /** RoFormer only: STFT size and hop, chunk overlap (chunks per chunk length),
-            and which STFT rows (frequency * 2 + channel) feed the bands, in order. */
+            and which STFT rows (frequency * 2 + channel) feed the bands, in order
+            (in piece 0 only). The network comes in 'pieces' files run one after
+            another; this file is number 'piece'. */
         int fftSize = 0, hop = 0, numOverlap = 2;
         std::vector<int> freqIndices;
+        int pieces = 1, piece = 0;
 
         bool isRoformer() const noexcept { return kind == "roformer"; }
     };
@@ -111,9 +114,10 @@ public:
     juce::Result run (const float* mix, const float* mag,
                       std::vector<float>& specOut, std::vector<float>& timeOut);
 
-    /** RoFormer: one chunk's band values [frames, width] -> masks [frames, width].
+    /** RoFormer pieces: input "x" of 'shape' -> output "y" (its shape in outShape).
         Same GPU-to-CPU fallback as run(). */
-    juce::Result runRoformer (const float* bands, int frames, int width, std::vector<float>& masks);
+    juce::Result runTensor (const float* input, const std::vector<int64_t>& shape,
+                            std::vector<float>& output, std::vector<int64_t>& outShape);
 
 private:
     /** Runs 'attempt'; if it throws on the GPU, switches to the CPU for the rest

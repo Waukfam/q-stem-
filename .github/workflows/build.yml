@@ -207,7 +207,7 @@ jobs:
             if (-not (Test-Path $path)) { throw "Missing build output: $path" }
           }
           Get-ChildItem -Recurse "$artefacts/VST3" | Select-Object FullName, Length | Format-Table -AutoSize
-          foreach ($m in @("htdemucs", "htdemucs_ft_drums", "htdemucs_ft_bass", "htdemucs_ft_other", "htdemucs_ft_vocals", "melband_roformer_vocals")) {
+          foreach ($m in @("htdemucs", "htdemucs_ft_drums", "htdemucs_ft_bass", "htdemucs_ft_other", "htdemucs_ft_vocals", "melband_roformer_vocals", "melband_roformer_vocals.p13")) {
             if (-not (Test-Path "bundle/Models/$m.onnx")) { throw "Missing model: $m.onnx" }
           }
           Get-ChildItem bundle/Models | Select-Object Name, Length | Format-Table -AutoSize
