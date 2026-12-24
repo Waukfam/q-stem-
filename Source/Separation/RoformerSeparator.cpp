@@ -217,7 +217,16 @@ juce::Result RoformerSeparator::Model::load (const juce::File& runtime, const ju
                                                      + ".p" + juce::String (k).paddedLeft ('0', 2) + ".onnx");
         auto piece = std::make_unique<OnnxEngine>();
         auto pieceOptions = options;
-        pieceOptions.log = {};   // the first piece logged the runtime and device; keep the log short
+        // The first piece logged the runtime and device; for the rest log only trouble
+        // (a GPU error and the switch to the CPU), named by piece.
+        if (options.log)
+            pieceOptions.log = [log = options.log, k] (const juce::String& line)
+            {
+                if (line.containsIgnoreCase ("error") || line.containsIgnoreCase ("fail") || line.containsIgnoreCase ("switch"))
+                    log ("piece " + juce::String (k + 1) + ": " + line);
+            };
+        else
+            pieceOptions.log = {};
         if (auto r = piece->load (runtime, file, pieceOptions); r.failed())
         {
             pieces.clear();
