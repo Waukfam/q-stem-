@@ -371,6 +371,8 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
             impl->info.fftSize = lookup (metadata, "qstem.n_fft").getIntValue();
             impl->info.hop = lookup (metadata, "qstem.hop").getIntValue();
             impl->info.numOverlap = juce::jmax (2, lookup (metadata, "qstem.num_overlap").getIntValue());
+            impl->info.pieces = juce::jmax (1, lookup (metadata, "qstem.pieces").getIntValue());
+            impl->info.piece = lookup (metadata, "qstem.piece").getIntValue();
             impl->info.freqIndices.clear();
             for (const auto& token : juce::StringArray::fromTokens (lookup (metadata, "qstem.freq_indices"), ",", {}))
                 impl->info.freqIndices.push_back (token.getIntValue());
@@ -378,7 +380,9 @@ juce::Result OnnxEngine::load (const juce::File& runtimeLibrary, const juce::Fil
             const auto rows = 2 * (impl->info.fftSize / 2 + 1);
             const auto badIndex = std::any_of (impl->info.freqIndices.begin(), impl->info.freqIndices.end(),
                                                [rows] (int i) { return i < 0 || i >= rows; });
-            if (impl->info.fftSize < 256 || impl->info.hop <= 0 || impl->info.freqIndices.empty() || badIndex)
+            const auto needsBands = impl->info.piece == 0;   // only the first piece describes the bands
+            if (impl->info.fftSize < 256 || impl->info.hop <= 0 || badIndex
+                || (needsBands && impl->info.freqIndices.empty()))
                 return juce::Result::fail ("The RoFormer model's description is incomplete. Reinstall Q Stem.");
         }
     }
@@ -610,27 +614,29 @@ juce::Result OnnxEngine::runWithFallback (const std::function<juce::Result()>& a
     }
 }
 
-juce::Result OnnxEngine::runRoformer (const float* bands, int frames, int width, std::vector<float>& masks)
+juce::Result OnnxEngine::runTensor (const float* input, const std::vector<int64_t>& shape,
+                                    std::vector<float>& output, std::vector<int64_t>& outShape)
 {
     if (impl->session == nullptr)
         return juce::Result::fail ("The separation model isn't loaded.");
     if (! impl->info.isRoformer())
-        return juce::Result::fail ("This isn't a RoFormer model.");
+        return juce::Result::fail ("This isn't a RoFormer model piece.");
 
-    const std::array<int64_t, 3> shape { 1, (int64_t) frames, (int64_t) width };
-    const auto count = (size_t) frames * (size_t) width;
+    size_t count = 1;
+    for (auto d : shape)
+        count *= (size_t) d;
 
     return runWithFallback ([&]() -> juce::Result
     {
         auto memory = Ort::MemoryInfo::CreateCpu (OrtArenaAllocator, OrtMemTypeDefault);
-        auto input = Ort::Value::CreateTensor<float> (memory, const_cast<float*> (bands), count, shape.data(), shape.size());
-        const char* inputNames[]  = { "bands" };
-        const char* outputNames[] = { "masks" };
-        auto outputs = impl->session->Run (Ort::RunOptions { nullptr }, inputNames, &input, 1, outputNames, 1);
-        if (outputs[0].GetTensorTypeAndShapeInfo().GetElementCount() != count)
-            return juce::Result::fail ("The RoFormer model returned an unexpected shape.");
+        auto tensor = Ort::Value::CreateTensor<float> (memory, const_cast<float*> (input), count, shape.data(), shape.size());
+        const char* inputNames[]  = { "x" };
+        const char* outputNames[] = { "y" };
+        auto outputs = impl->session->Run (Ort::RunOptions { nullptr }, inputNames, &tensor, 1, outputNames, 1);
+        const auto info = outputs[0].GetTensorTypeAndShapeInfo();
+        outShape = info.GetShape();
         const auto* data = outputs[0].GetTensorData<float>();
-        masks.assign (data, data + count);
+        output.assign (data, data + info.GetElementCount());
         return juce::Result::ok();
     });
 }

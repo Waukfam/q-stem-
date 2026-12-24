@@ -128,6 +128,18 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
+## Test checklist for v0.5.1 (Best quality, gentle on the power supply)
+
+v0.5.0's one-time check ran the whole vocal model as one long GPU job and cut the power on a PC
+with a 300 W supply, even with the power limit lowered. v0.5.1 runs it as 14 short pieces with a
+rest after each (GPU gentle), and logs each step before it happens.
+
+1. **Options → Separation quality → Best**, GPU (gentle), **Lowest** strength for the first try, then
+   **Separate stems**. The first run does the one-time check (about a minute).
+2. If the PC stays on: note the time, compare the vocals with Fine-tuned, send the Log.
+3. If it ever powers off: send the newest log from `%APPDATA%\Q Stem\Logs` (its last line shows
+   which piece was running) and go back to Fine-tuned.
+
 ## Test checklist for v0.5.0 (Best quality)
 
 1. **Options → Separation quality → Best**, GPU (gentle), then **Separate stems** on a track you know.

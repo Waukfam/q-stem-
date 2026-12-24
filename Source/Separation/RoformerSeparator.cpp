@@ -190,9 +190,117 @@ void RoformerSeparator::Stft::inverse (const std::vector<float>& spectrum, int f
 
 //==============================================================================
 juce::String RoformerSeparator::modelFileName()   { return "melband_roformer_vocals.onnx"; }
-bool RoformerSeparator::modelInstalled()          { return OnnxEngine::findModel (modelFileName()).existsAsFile(); }
+bool RoformerSeparator::modelInstalled()
+{
+    const auto first = OnnxEngine::findModel (modelFileName());
+    // Piece 0 and the next one (loading checks the rest and says which is missing).
+    return first.existsAsFile()
+        && first.getSiblingFile (first.getFileNameWithoutExtension() + ".p01.onnx").existsAsFile();
+}
 
-juce::Result RoformerSeparator::separateVocals (OnnxEngine& engine, const juce::AudioBuffer<float>& stereo, double sampleRate,
+//==============================================================================
+juce::Result RoformerSeparator::Model::load (const juce::File& runtime, const juce::File& firstPiece,
+                                             const OnnxEngine::Options& options)
+{
+    pieces.clear();
+    auto first = std::make_unique<OnnxEngine>();
+    if (auto r = first->load (runtime, firstPiece, options); r.failed())
+        return r;
+    const auto info = first->getModelInfo();
+    if (! info.isRoformer() || info.piece != 0)
+        return juce::Result::fail (firstPiece.getFileName() + " isn't the RoFormer vocal model (reinstall Q Stem).");
+    pieces.push_back (std::move (first));
+
+    for (int k = 1; k < info.pieces; ++k)
+    {
+        const auto file = firstPiece.getSiblingFile (firstPiece.getFileNameWithoutExtension()
+                                                     + ".p" + juce::String (k).paddedLeft ('0', 2) + ".onnx");
+        auto piece = std::make_unique<OnnxEngine>();
+        auto pieceOptions = options;
+        pieceOptions.log = {};   // the first piece logged the runtime and device; keep the log short
+        if (auto r = piece->load (runtime, file, pieceOptions); r.failed())
+        {
+            pieces.clear();
+            return juce::Result::fail ("Vocal model piece " + juce::String (k) + ": " + r.getErrorMessage());
+        }
+        if (piece->getModelInfo().piece != k)
+        {
+            pieces.clear();
+            return juce::Result::fail (file.getFileName() + " is the wrong piece of the vocal model (reinstall Q Stem).");
+        }
+        pieces.push_back (std::move (piece));
+    }
+    return juce::Result::ok();
+}
+
+bool RoformerSeparator::Model::isUsingGpu() const noexcept
+{
+    return ! pieces.empty()
+        && std::all_of (pieces.begin(), pieces.end(), [] (const auto& p) { return p->isUsingGpu(); });
+}
+
+juce::String RoformerSeparator::Model::getGpuNote() const
+{
+    for (const auto& p : pieces)
+        if (p->getGpuNote().isNotEmpty())
+            return p->getGpuNote();
+    return {};
+}
+
+const OnnxEngine::ModelInfo& RoformerSeparator::Model::getModelInfo() const
+{
+    static const OnnxEngine::ModelInfo none;
+    return pieces.empty() ? none : pieces.front()->getModelInfo();
+}
+
+juce::Result RoformerSeparator::Model::run (const float* bands, int frames, int width, std::vector<float>& masks,
+                                            const RunOptions& options)
+{
+    if (pieces.empty())
+        return juce::Result::fail ("The vocal model isn't loaded.");
+
+    std::vector<int64_t> shape { 1, (int64_t) frames, (int64_t) width }, outShape;
+    const float* input = bands;
+    auto* output = &a;
+
+    for (size_t k = 0; k < pieces.size(); ++k)
+    {
+        if (options.shouldAbort && options.shouldAbort())
+            return juce::Result::fail ("Cancelled");
+
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        if (auto r = pieces[k]->runTensor (input, shape, *output, outShape); r.failed())
+            return r;
+        const auto seconds = (juce::Time::getMillisecondCounterHiRes() - started) / 1000.0;
+        if (options.onPiece)
+            options.onPiece ((int) k, seconds);
+
+        input = output->data();
+        shape = outShape;
+        output = (output == &a) ? &b : &a;
+
+        // Rest: let the graphics card (and the power supply) recover.
+        const auto restMs = juce::jmax (options.minRestMs, seconds * options.restRatio * 1000.0);
+        if (restMs > 0.0)
+        {
+            const auto until = juce::Time::getMillisecondCounterHiRes() + restMs;
+            while (juce::Time::getMillisecondCounterHiRes() < until)
+            {
+                if (options.shouldAbort && options.shouldAbort())
+                    return juce::Result::fail ("Cancelled");
+                juce::Thread::sleep (juce::jmax (1, juce::jmin (20, (int) (until - juce::Time::getMillisecondCounterHiRes()))));
+            }
+        }
+    }
+
+    const auto& last = (output == &a) ? b : a;   // the buffer written last
+    if (last.size() != (size_t) frames * (size_t) width)
+        return juce::Result::fail ("The vocal model returned an unexpected shape.");
+    masks = last;
+    return juce::Result::ok();
+}
+
+juce::Result RoformerSeparator::separateVocals (Model& engine, const juce::AudioBuffer<float>& stereo, double sampleRate,
                                                 juce::AudioBuffer<float>& vocals,
                                                 const std::function<void (float)>& progress,
                                                 const std::function<bool()>& shouldAbort,
@@ -270,10 +378,19 @@ juce::Result RoformerSeparator::separateVocals (OnnxEngine& engine, const juce::
 
         work.analyse (part[0].data(), part[1].data());
 
-        const auto runStarted = juce::Time::getMillisecondCounterHiRes();
-        if (const auto ran = engine.runRoformer (work.bands.data(), work.frames, work.width, masks); ran.failed())
+        RunOptions run;
+        run.restRatio = options.restRatio;
+        run.minRestMs = options.minRestMs;
+        run.shouldAbort = shouldAbort;
+        double runSeconds = 0.0;
+        run.onPiece = [&] (int piece, double seconds)
+        {
+            runSeconds += seconds;
+            if (done == 0 && options.onFirstChunkPiece)
+                options.onFirstChunkPiece (piece, seconds);
+        };
+        if (const auto ran = engine.run (work.bands.data(), work.frames, work.width, masks, run); ran.failed())
             return ran;
-        const auto runSeconds = (juce::Time::getMillisecondCounterHiRes() - runStarted) / 1000.0;
 
         work.synthesise (masks, chunkOut);
 
@@ -293,17 +410,6 @@ juce::Result RoformerSeparator::separateVocals (OnnxEngine& engine, const juce::
             options.onChunk (done, totalChunks, runSeconds);
         if (progress)
             progress ((float) done / (float) totalChunks);
-
-        if (options.pauseRatio > 0.0)
-        {
-            const auto restUntil = juce::Time::getMillisecondCounterHiRes() + runSeconds * options.pauseRatio * 1000.0;
-            while (juce::Time::getMillisecondCounterHiRes() < restUntil)
-            {
-                if (shouldAbort && shouldAbort())
-                    return juce::Result::fail ("Cancelled");
-                juce::Thread::sleep (20);
-            }
-        }
     }
 
     juce::AudioBuffer<float> modelVocals (2, modelLength);
@@ -324,7 +430,7 @@ juce::Result RoformerSeparator::separateVocals (OnnxEngine& engine, const juce::
 }
 
 //==============================================================================
-juce::Result RoformerSeparator::Probe::prepare (const OnnxEngine& source, const juce::AudioBuffer<float>& stereo, double sampleRate)
+juce::Result RoformerSeparator::Probe::prepare (const Model& source, const juce::AudioBuffer<float>& stereo, double sampleRate)
 {
     if (! source.isLoaded() || ! source.getModelInfo().isRoformer())
         return juce::Result::fail ("vocal model not loaded");
@@ -353,23 +459,23 @@ juce::Result RoformerSeparator::Probe::prepare (const OnnxEngine& source, const 
     return juce::Result::ok();
 }
 
-juce::Result RoformerSeparator::Probe::reference (OnnxEngine& trusted)
+juce::Result RoformerSeparator::Probe::reference (Model& trusted, const RunOptions& options)
 {
     if (! prepared)
         return juce::Result::fail ("probe not prepared");
-    const auto r = trusted.runRoformer (bands.data(), frames, width, refMasks);
+    const auto r = trusted.run (bands.data(), frames, width, refMasks, options);
     haveReference = r.wasOk();
     return r;
 }
 
-juce::Result RoformerSeparator::Probe::check (OnnxEngine& candidate, double& relativeError)
+juce::Result RoformerSeparator::Probe::check (Model& candidate, double& relativeError, const RunOptions& options)
 {
     relativeError = 1.0e9;
     if (! haveReference)
         return juce::Result::fail ("no reference");
 
     std::vector<float> masks;
-    if (const auto r = candidate.runRoformer (bands.data(), frames, width, masks); r.failed())
+    if (const auto r = candidate.run (bands.data(), frames, width, masks, options); r.failed())
         return r;
     if (masks.size() != refMasks.size())
         return juce::Result::fail ("output sizes differ");

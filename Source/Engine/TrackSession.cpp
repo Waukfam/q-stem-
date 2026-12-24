@@ -839,17 +839,28 @@ void TrackSession::startSeparation()
             stems.sampleRate = sampleRate;
             constexpr float vocalShare = 0.55f;   // of the progress bar (roughly its share of the time)
 
+            // The vocal network runs as 14 short pieces. In GPU (gentle) each is followed
+            // by a rest of half its time (at least 40 ms): one 8 s chunk in a single GPU
+            // job cut the power on Darel's PC even with the power limit lowered.
+            RoformerSeparator::RunOptions gpuRun;
+            gpuRun.shouldAbort = shouldAbort;
+            if (cap != nullptr)
+            {
+                gpuRun.restRatio = 0.5;
+                gpuRun.minRestMs = 40.0;
+            }
+
             log ("Vocals: " + RoformerSeparator::modelFileName());
             auto roformerOptions = runEngine->getLoadOptions();
             roformerOptions.log = [] (const juce::String& line) { log ("    " + line); };
-            auto roformer = std::make_shared<OnnxEngine>();
+            auto roformer = std::make_shared<RoformerSeparator::Model>();
             auto loaded = roformer->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (RoformerSeparator::modelFileName()), roformerOptions);
-            if (loaded.wasOk() && ! roformer->getModelInfo().isRoformer())
-                loaded = juce::Result::fail (RoformerSeparator::modelFileName() + " isn't the RoFormer vocal model (reinstall Q Stem).");
+            if (loaded.wasOk())
+                log ("    " + juce::String (roformer->numPieces()) + " pieces loaded" + (roformer->isUsingGpu() ? " on the GPU" : " on the CPU"));
 
             // GPU: check the vocal model against the CPU once per card + driver + Q Stem
             // version + GPU setting (one 8 s chunk on the CPU: about a minute on an older PC),
-            // and remember the answer.
+            // and remember the answer. Every step goes to the log first.
             if (loaded.wasOk() && roformer->isUsingGpu())
             {
                 const auto checkKey = primaryGpu() + " | Q Stem " + juce::String (JucePlugin_VersionString)
@@ -862,16 +873,35 @@ void TrackSession::startSeparation()
                 else if (known != "ok")
                 {
                     log ("    One-time check of the vocal model on the GPU against the CPU (about a minute)...");
-                    auto cpuCheck = std::make_shared<OnnxEngine>();
+                    auto cpuCheck = std::make_shared<RoformerSeparator::Model>();
                     OnnxEngine::Options cpuOptions;
                     cpuOptions.cpuThreads = fullCpuThreads;
                     RoformerSeparator::Probe probe;
                     double difference = 1.0e9;
+                    log ("    check: loading the vocal model on the CPU");
                     auto checked = cpuCheck->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (RoformerSeparator::modelFileName()), cpuOptions);
                     if (checked.wasOk()) checked = probe.prepare (*cpuCheck, *mix, sampleRate);
-                    if (checked.wasOk()) checked = probe.reference (*cpuCheck);
+                    if (checked.wasOk())
+                    {
+                        log ("    check: one chunk on the CPU");
+                        const auto started = juce::Time::getMillisecondCounterHiRes();
+                        RoformerSeparator::RunOptions cpuRun;
+                        cpuRun.shouldAbort = shouldAbort;
+                        checked = probe.reference (*cpuCheck, cpuRun);
+                        log ("    check: CPU chunk done in " + juce::String ((juce::Time::getMillisecondCounterHiRes() - started) / 1000.0, 1) + " s");
+                    }
                     cpuCheck.reset();   // free its memory before the GPU run
-                    if (checked.wasOk()) checked = probe.check (*roformer, difference);
+                    if (checked.wasOk())
+                    {
+                        log ("    check: the same chunk on the GPU, piece by piece");
+                        auto checkRun = gpuRun;
+                        checkRun.onPiece = [&] (int piece, double seconds)
+                        {
+                            log ("    check: GPU piece " + juce::String (piece + 1) + "/" + juce::String (roformer->numPieces()) + ": "
+                                 + juce::String (seconds, 3) + " s" + (cap != nullptr ? ", " + cap->readings() : juce::String()));
+                        };
+                        checked = probe.check (*roformer, difference, checkRun);
+                    }
                     if (checked.wasOk())
                     {
                         const auto good = difference <= 0.02;
@@ -896,7 +926,7 @@ void TrackSession::startSeparation()
                 roformerOptions = {};
                 roformerOptions.cpuThreads = fullCpuThreads;
                 roformerOptions.log = [] (const juce::String& line) { log ("    " + line); };
-                roformer = std::make_shared<OnnxEngine>();
+                roformer = std::make_shared<RoformerSeparator::Model>();
                 loaded = roformer->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (RoformerSeparator::modelFileName()), roformerOptions);
             }
 
@@ -904,15 +934,22 @@ void TrackSession::startSeparation()
             separated = shouldAbort() ? juce::Result::fail ("Cancelled.") : loaded;
             if (separated.wasOk())
             {
-                if (! roformer->isUsingGpu())
+                const auto onGpu = roformer->isUsingGpu();
+                if (! onGpu)
                     log ("    Vocal model on the CPU: expect several minutes per minute of audio.");
 
                 RoformerSeparator::Options vocalOptions;
-                vocalOptions.pauseRatio = roformer->isUsingGpu() ? opts.pauseRatio : 0.0;
+                vocalOptions.restRatio = onGpu ? gpuRun.restRatio : 0.0;
+                vocalOptions.minRestMs = onGpu ? gpuRun.minRestMs : 0.0;
+                vocalOptions.onFirstChunkPiece = [&] (int piece, double seconds)
+                {
+                    log ("    chunk 1, piece " + juce::String (piece + 1) + ": " + juce::String (seconds, 3) + " s"
+                         + (cap != nullptr && onGpu ? ", " + cap->readings() : juce::String()));
+                };
                 vocalOptions.onChunk = [&] (int done, int total, double seconds)
                 {
                     log ("vocals chunk " + juce::String (done) + "/" + juce::String (total) + ": " + juce::String (seconds, 2) + " s"
-                         + (cap != nullptr && roformer->isUsingGpu() ? ", " + cap->readings() : juce::String()));
+                         + (cap != nullptr && onGpu ? ", " + cap->readings() : juce::String()));
                 };
                 separated = RoformerSeparator::separateVocals (*roformer, *mix, sampleRate, vocals,
                                                                [&] (float p) { reportProgress (vocalShare * p); },

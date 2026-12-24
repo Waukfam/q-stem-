@@ -190,6 +190,9 @@ int main()
     {
         const auto data = juce::File (QSTEM_TEST_DATA_DIR);
         data.getChildFile ("roformer_tiny_random.onnx").copyFileTo (models.getChildFile ("melband_roformer_vocals.onnx"));
+        for (int k = 1; k <= 3; ++k)
+            data.getChildFile ("roformer_tiny_random.p0" + juce::String (k) + ".onnx")
+                .copyFileTo (models.getChildFile ("melband_roformer_vocals.p0" + juce::String (k) + ".onnx"));
         for (const auto* src : { "drums", "bass", "other" })
             data.getChildFile ("htdemucs_tiny_ft_" + juce::String (src) + ".onnx")
                 .copyFileTo (models.getChildFile ("htdemucs_ft_" + juce::String (src) + ".onnx"));
