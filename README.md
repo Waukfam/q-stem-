@@ -128,6 +128,20 @@ kept as `separation-crash.log`.
 changing any files**, and saves a CSV report to your Desktop showing where it agrees and disagrees.
 The bottom bar shows a summary. This is how we tune accuracy on real music.
 
+## Test checklist for v0.5.2 (Best quality on a PC with a weak power supply)
+
+v0.5.1 got through the one-time check but the PC still powered off on the 3rd chunk at the lowest
+power limit: the vocal model's GPU work (about 2 s per piece) is too much for a 300 W supply, and
+the card was no faster than the CPU for it. In **GPU (gentle)**, Best now runs the vocal model on
+the **CPU** (safe; about 25-30 minutes per 3-4 minute track on an i5-4440S) and the drums, bass and
+other models on the GPU (gentle) as before. Best is the "queue it overnight" mode on this PC
+(Batch queue); Fine-tuned stays the everyday mode. In GPU (fast), on a PC with a proper power
+supply, Best uses the GPU for everything.
+
+1. GPU (gentle), **Best**, Separate: the Log says "the vocal model runs on the CPU"; the card stays
+   cool while the vocals are done, the PC stays on, and the progress bar moves steadily.
+2. Compare the vocals with Fine-tuned on the same track and send the Log.
+
 ## Test checklist for v0.5.1 (Best quality, gentle on the power supply)
 
 v0.5.0's one-time check ran the whole vocal model as one long GPU job and cut the power on a PC

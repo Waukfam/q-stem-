@@ -837,7 +837,8 @@ void TrackSession::startSeparation()
             // drums / bass / other specialists on the track minus those vocals
             // (cleaner instrument stems: no vocal left in them to confuse the models).
             stems.sampleRate = sampleRate;
-            constexpr float vocalShare = 0.55f;   // of the progress bar (roughly its share of the time)
+            // Share of the progress bar (roughly of the time): on the CPU the vocal model is most of it.
+            const float vocalShare = gentle || ! runEngine->getLoadOptions().preferGpu ? 0.9f : 0.55f;
 
             // The vocal network runs as 14 short pieces. In GPU (gentle) each is followed
             // by a rest of half its time (at least 40 ms): one 8 s chunk in a single GPU
@@ -853,6 +854,18 @@ void TrackSession::startSeparation()
             log ("Vocals: " + RoformerSeparator::modelFileName());
             auto roformerOptions = runEngine->getLoadOptions();
             roformerOptions.log = [] (const juce::String& line) { log ("    " + line); };
+            if (gentle)
+            {
+                // GPU (gentle) means the PC's power supply can't take long GPU work. The
+                // vocal model's GPU jobs last seconds even in pieces, and cut the power
+                // on Darel's PC twice (v0.5.0, v0.5.1) at the lowest power limit, while
+                // the card was no faster than the CPU for it. So in gentle mode it runs on
+                // the CPU (safe, slow); the instrument models keep the GPU (gentle).
+                log ("    GPU (gentle): the vocal model runs on the CPU (its GPU work is too heavy for a gentle power supply).");
+                roformerOptions = {};
+                roformerOptions.cpuThreads = fullCpuThreads;
+                roformerOptions.log = [] (const juce::String& line) { log ("    " + line); };
+            }
             auto roformer = std::make_shared<RoformerSeparator::Model>();
             auto loaded = roformer->load (OnnxEngine::findRuntimeLibrary(), OnnxEngine::findModel (RoformerSeparator::modelFileName()), roformerOptions);
             if (loaded.wasOk())

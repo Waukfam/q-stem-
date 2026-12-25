@@ -600,7 +600,7 @@ void StemsPanel::showOptionsMenu()
     juce::PopupMenu menu;
     const auto quality = getQuality();
     menu.addSectionHeader ("Separation quality");
-    menu.addItem (105, "Best: RoFormer vocals + fine-tuned drums/bass/other, cleanest vocals (GPU recommended, slowest)",
+    menu.addItem (105, "Best: RoFormer vocals + fine-tuned drums/bass/other, cleanest vocals (slowest; in GPU gentle the vocals run on the CPU)",
                   StemSeparator::fineTunedModelsInstalled() && RoformerSeparator::modelInstalled(), quality == 4);
     menu.addItem (104, "Fine-tuned: 4 specialist models, cleanest stems (default), ~4x the time",
                   StemSeparator::fineTunedModelsInstalled(), quality == 3);
